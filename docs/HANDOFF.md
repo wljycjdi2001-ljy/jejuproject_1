@@ -33,7 +33,7 @@ Python 3.12가 없으면 `brew install python@3.12` 또는 https://docs.astral.s
 ```bash
 .venv/bin/python -m pytest -q        # Windows: .venv\Scripts\python -m pytest -q
 ```
-43개가 모두 통과해야 정상입니다.
+48개가 모두 통과해야 정상입니다.
 
 ## 3. 지금까지 된 것
 | 파일 | 하는 일 | 상태 |

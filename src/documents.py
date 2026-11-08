@@ -23,6 +23,14 @@ def _ym(ym: str) -> str:
     return f"{ym[:4]}.{ym[4:]}"
 
 
+def _fmt(v, col: str = "") -> str:
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return ""
+    if isinstance(v, float):
+        return f"{v:,.1f}" if "%" in col else f"{v:,.0f}"
+    return str(v)
+
+
 def _table(doc: Document, df: pd.DataFrame) -> None:
     t = doc.add_table(rows=1, cols=len(df.columns))
     t.style = "Light Grid Accent 1"
@@ -30,9 +38,8 @@ def _table(doc: Document, df: pd.DataFrame) -> None:
         cell.text = str(col)
     for row in df.itertuples(index=False):
         cells = t.add_row().cells
-        for cell, v in zip(cells, row):
-            cell.text = "" if v is None or (isinstance(v, float) and pd.isna(v)) else (
-                f"{v:,.0f}" if isinstance(v, float) else str(v))
+        for cell, v, col in zip(cells, row, df.columns):
+            cell.text = _fmt(v, col)
     for r in t.rows:
         for c in r.cells:
             for p in c.paragraphs:
@@ -62,7 +69,7 @@ def report_docx(r: ReportResult) -> bytes:
 
     doc.add_heading("4. 참고", level=2)
     for n in [SOURCE + f", {_ym(start)}~{_ym(end)}",
-              "10 미만인 칸과 합계로 역산될 수 있는 칸은 '10 미만'으로 가렸습니다.",
+              "10 미만인 칸은 '10 미만', 합계로 역산될 수 있어 함께 가린 칸은 '비공개'로 표시했습니다.",
               *r.notes]:
         doc.add_paragraph(n, style="List Bullet")
     buf = io.BytesIO()

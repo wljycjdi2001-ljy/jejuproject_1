@@ -31,6 +31,7 @@ class ScreeningResult:
     candidates: pd.DataFrame    # 확인이 필요한 구역 (이유 포함)
     explained: pd.DataFrame     # 늘었지만 관광 수요로 설명되는 구역
     steps: list[str]            # 실행 과정 (화면의 "어떻게 골랐나")
+    skipped: list[str]          # 데이터가 부족해 하지 못한 단계 (있으면 "없음"이 아니라 "판단 불가")
 
 
 def compare_with_card(con, cfg: dict) -> pd.DataFrame:
@@ -40,10 +41,13 @@ def compare_with_card(con, cfg: dict) -> pd.DataFrame:
         WITH lc AS (SELECT ym, city, bjd, biz_cd, SUM(amount) a FROM vw_lc_monthly_area GROUP BY ALL),
         bc AS (SELECT ym, bjd, biz_cd, any_value(biz_nm) biz_nm, SUM(amount) b, SUM(tourist_amount) tr
                FROM vw_bc_monthly_area GROUP BY ym, bjd, biz_cd),
-        j AS (SELECT lc.*, bc.biz_nm, bc.b, bc.tr FROM lc JOIN bc USING (ym, bjd, biz_cd)),
+        j AS (SELECT lc.*, bc.biz_nm, bc.b, bc.tr,
+                     CAST(substr(ym, 1, 4) AS INT) * 12 + CAST(substr(ym, 5, 2) AS INT) AS mi
+              FROM lc JOIN bc USING (ym, bjd, biz_cd) WHERE lc.a > 0 AND bc.b > 0),
+        -- 직전 {k}개월(달력 기준). 빠진 달이 있어도 기준 기간이 넓어지지 않는다.
         w AS (SELECT *, median(a) OVER win ma, median(b) OVER win mb, median(tr) OVER win mt, count(*) OVER win n
-              FROM j WINDOW win AS (PARTITION BY bjd, biz_cd ORDER BY ym
-                                    ROWS BETWEEN {k} PRECEDING AND 1 PRECEDING)),
+              FROM j WINDOW win AS (PARTITION BY bjd, biz_cd ORDER BY mi
+                                    RANGE BETWEEN {k} PRECEDING AND 1 PRECEDING)),
         g AS (SELECT *, ln(a / ma) glc, ln(b / mb) gbc, ln(greatest(tr, 1) / greatest(mt, 1)) gtr
               FROM w WHERE n >= 3 AND ma > 0 AND mb > 0),
         z AS (SELECT *, (glc - gbc - median(glc - gbc) OVER (PARTITION BY ym))
@@ -65,12 +69,13 @@ def check_daily(con, cfg: dict) -> pd.DataFrame:
         WITH scope AS (SELECT * FROM vw_lc_daily
                        WHERE biz_nm IN (SELECT lc_biz_nm FROM crosswalk_biz WHERE bc_biz_cd IS NULL)
                           OR biz_nm NOT IN (SELECT lc_biz_nm FROM crosswalk_biz)),
-        day AS (SELECT d, zip_code, any_value(emd) emd, biz_nm, SUM(amount) a, SUM(cnt) c
-                FROM scope GROUP BY d, zip_code, biz_nm),
+        -- 우편번호 하나가 여러 읍면동에 걸칠 수 있으므로 (우편번호, 업종) 단위로 보고, 읍면동은 마지막에 붙인다
+        names AS (SELECT zip_code, biz_nm, mode(emd) emd FROM scope GROUP BY ALL),
+        day AS (SELECT d, zip_code, biz_nm, SUM(amount) a, SUM(cnt) c FROM scope GROUP BY ALL),
         cal AS (SELECT * FROM (SELECT DISTINCT d FROM vw_lc_daily)
-                CROSS JOIN (SELECT DISTINCT zip_code, emd, biz_nm FROM day)),
-        filled AS (SELECT cal.d, cal.zip_code, cal.emd, cal.biz_nm, COALESCE(a, 0) a, COALESCE(c, 0) c
-                   FROM cal LEFT JOIN day USING (d, zip_code, biz_nm)),
+                CROSS JOIN (SELECT DISTINCT zip_code, biz_nm FROM day)),
+        filled AS (SELECT cal.d, cal.zip_code, n.emd, cal.biz_nm, COALESCE(a, 0) a, COALESCE(c, 0) c
+                   FROM cal LEFT JOIN day USING (d, zip_code, biz_nm) JOIN names n USING (zip_code, biz_nm)),
         w AS (SELECT *, avg(a) OVER p ma, sum(a) OVER p sa, sum(c) OVER p sc, count(*) OVER p n FROM filled
               WINDOW p AS (PARTITION BY zip_code, biz_nm ORDER BY d ROWS BETWEEN {k} PRECEDING AND 1 PRECEDING)),
         f AS (SELECT *, a / NULLIF(ma, 0) r, (a / NULLIF(c, 0)) / NULLIF(sa / NULLIF(sc, 0), 0) ur
@@ -83,11 +88,14 @@ def check_daily(con, cfg: dict) -> pd.DataFrame:
     """).df()
 
 
-def channel_shift(con, emd: str, biz_nm: str, start, end, days: int = 28, zip_code: str | None = None
-                  ) -> tuple[str, float]:
+def channel_shift(con, emds: list[str], bizs: list[str], start, end, days: int = 28,
+                  zip_code: str | None = None) -> tuple[str, float]:
     """기간 중 매입사 비중이 직전 기간보다 가장 많이 늘어난 매입사와 그 폭(%p)."""
-    where = "emd = ? AND biz_nm = ?" + (" AND zip_code = ?" if zip_code else "")
-    params = [emd, biz_nm] + ([zip_code] if zip_code else [])
+    if not emds or not bizs:
+        return "", 0.0
+    where = (f"emd IN ({', '.join('?' * len(emds))}) AND biz_nm IN ({', '.join('?' * len(bizs))})"
+             + (" AND zip_code = ?" if zip_code else ""))
+    params = [*emds, *bizs] + ([zip_code] if zip_code else [])
     df = con.execute(f"""
         SELECT card_nm,
                SUM(amount) FILTER (WHERE d BETWEEN ?::DATE AND ?::DATE) cur,
@@ -111,27 +119,47 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
     pp_cut = float(cfg["check_daily"]["channel_shift_pp"])
     steps, rows = [], []
 
-    m = compare_with_card(con, cfg)
-    flagged, explained = m[~m["tourism"]], m[m["tourism"]]
+    q1 = lambda sql: con.execute(sql).fetchone()[0]  # noqa: E731
+    n_months = q1("SELECT count(DISTINCT ym) FROM vw_lc_daily")
+    n_days = q1("SELECT count(DISTINCT d) FROM vw_lc_daily")
+    n_bc_months = q1("SELECT count(DISTINCT ym) FROM vw_bc_monthly_area")
+    k_m, k_d = int(cfg["compare_with_card"]["baseline_months"]), int(cfg["check_daily"]["baseline_days"])
+    skipped: list[str] = []
+
+    if n_bc_months == 0:
+        skipped.append("카드 이용 현황(1-08) 파일이 없어 '일반 카드와 비교'를 하지 못했습니다.")
+        m = pd.DataFrame(columns=["ym", "bjd", "biz_cd", "biz_nm", "lc_x", "bc_x", "tour_x", "rz", "tourism"])
+    elif min(n_months, n_bc_months) < k_m + 1:
+        skipped.append(f"'일반 카드와 비교'에는 두 데이터가 겹치는 {k_m + 1}개월 이상이 필요합니다 "
+                       f"(지금 탐나는전 {n_months}개월, 카드 {n_bc_months}개월).")
+        m = pd.DataFrame(columns=["ym", "bjd", "biz_cd", "biz_nm", "lc_x", "bc_x", "tour_x", "rz", "tourism"])
+    else:
+        m = compare_with_card(con, cfg)
+    flagged, explained = m[~m["tourism"].astype(bool)], m[m["tourism"].astype(bool)]
     steps.append(f"④ 일반 카드와 비교: 탐나는전만 유독 늘어난 구역 {len(m)}곳 → "
                  f"관광 수요로 설명되는 {len(explained)}곳을 빼고 {len(flagged)}곳 남김")
-    biz_map = dict(con.execute(
-        "SELECT bc_biz_cd, any_value(lc_biz_nm) FROM crosswalk_biz WHERE bc_biz_cd IS NOT NULL GROUP BY 1").fetchall())
     for r in flagged.itertuples():
         s, e = _month_range(r.ym)
-        lc_biz = biz_map.get(r.biz_cd, r.biz_nm)
-        card, pp = channel_shift(con, r.bjd, lc_biz, s, e)
+        emds = [x[0] for x in con.execute("SELECT emd FROM crosswalk_region WHERE bjd = ?", [r.bjd]).fetchall()]
+        bizs = [x[0] for x in con.execute("SELECT lc_biz_nm FROM crosswalk_biz WHERE bc_biz_cd = ?",
+                                          [r.biz_cd]).fetchall()]
+        card, pp = channel_shift(con, emds, bizs, s, e)
         reason = (f"탐나는전 평소 대비 {r.lc_x:.1f}배, 일반 카드 {r.bc_x:.1f}배, "
                   f"관광객 소비 {r.tour_x:.1f}배")
         if pp >= pp_cut:
             reason += f", {card} 결제 비중 {pp:+.0f}%p"
-        rows.append({"구분": "일반 카드와 비교", "읍면동": r.bjd, "업종": lc_biz,
+        biz_label = ", ".join(bizs) if bizs else r.biz_nm   # 이용자에게 익숙한 탐나는전 업종명
+        rows.append({"구분": "일반 카드와 비교", "읍면동": r.bjd, "업종": biz_label,
                      "기간": f"{r.ym[:4]}.{r.ym[4:]}", "이유": reason, "점수": round(float(r.rz), 1)})
 
-    d = check_daily(con, cfg)
+    if n_days < k_d + 3:
+        skipped.append(f"'일별 이상 확인'에는 {k_d + 3}일 이상의 탐나는전 데이터가 필요합니다(지금 {n_days}일).")
+        d = pd.DataFrame(columns=["zip_code", "emd", "biz_nm", "n_days", "start", "end", "max_ratio", "max_unit"])
+    else:
+        d = check_daily(con, cfg)
     steps.append(f"⑤ 일별 이상 확인: 일반 카드에 없는 업종에서 평소와 다른 날이 3일 이상인 곳 {len(d)}곳")
     for r in d.itertuples():
-        card, pp = channel_shift(con, r.emd, r.biz_nm, r.start, r.end, zip_code=r.zip_code)
+        card, pp = channel_shift(con, [r.emd], [r.biz_nm], r.start, r.end, zip_code=r.zip_code)
         parts = []
         if r.max_ratio and r.max_ratio > float(cfg["check_daily"]["spike_ratio"]):
             parts.append(f"하루 결제액 평소 대비 최대 {r.max_ratio:.1f}배")
@@ -146,14 +174,14 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
 
     cand = pd.DataFrame(rows, columns=["구분", "읍면동", "업종", "기간", "이유", "점수"])
     limit = int(cfg["checker"]["max_candidates"])
-    if len(cand) > limit:
-        steps.append(f"후보가 {len(cand)}곳이라 점수 상위 {limit}곳만 보여 줍니다.")
-        cand = cand.sort_values("점수", ascending=False).head(limit)
-    if cand.empty:
-        steps.append("확인이 필요한 구역이 없습니다.")
+    if len(cand) > limit:   # 점수 척도가 종류마다 달라 종류별로 상위 절반씩 남긴다
+        steps.append(f"후보가 {len(cand)}곳이라 종류별 점수 상위 {limit}곳만 보여 줍니다.")
+        cand = (cand.sort_values("점수", ascending=False).groupby("구분", sort=False)
+                .head(max(1, limit // 2)).head(limit))
+    steps.extend(skipped)
     exp = pd.DataFrame({
         "읍면동": explained["bjd"], "업종": explained["biz_nm"],
         "기간": explained["ym"].str[:4] + "." + explained["ym"].str[4:],
         "이유": [f"탐나는전 {a:.1f}배, 관광객 소비 {t:.1f}배 — 관광 수요로 설명 가능"
                for a, t in zip(explained["lc_x"], explained["tour_x"])]})
-    return ScreeningResult(cand.reset_index(drop=True), exp.reset_index(drop=True), steps)
+    return ScreeningResult(cand.reset_index(drop=True), exp.reset_index(drop=True), steps, skipped)

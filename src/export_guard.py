@@ -10,6 +10,7 @@
    합계에서 빼서 알아낼 수 있으므로, 가린 칸의 합이 10 이상이고 2칸 이상이 될 때까지
    가장 작은 칸부터 더 가린다.
 3. 가린 행은 세는 값과 함께 지정한 금액·평균 열도 가린다.
+4. 표시: 1차로 가린 칸은 "10 미만", 역산 방지로 더 가린 칸(실제로는 10 이상)은 "비공개".
 """
 from __future__ import annotations
 
@@ -19,6 +20,13 @@ import pandas as pd
 
 THRESHOLD = 10
 MASK = "10 미만"
+MASK_SECONDARY = "비공개"
+MASKS = (MASK, MASK_SECONDARY)
+
+
+def is_masked(values: pd.Series) -> pd.Series:
+    """가린 칸인지 (1차·2차 모두)."""
+    return values.isin(MASKS)
 
 
 @dataclass
@@ -81,7 +89,8 @@ def suppress(df: pd.DataFrame, count_cols: list[str], value_cols: list[str] | No
     out = df.copy()
     for c in [c for c in count_cols + value_cols if c in out.columns]:
         out[c] = out[c].astype(object)
-        out.loc[masked, c] = MASK
+        out.loc[primary, c] = MASK
+        out.loc[masked & ~primary, c] = MASK_SECONDARY
 
     if report.primary:
         report.notes.append(f"{threshold} 미만인 {report.primary}개 행을 가렸습니다.")

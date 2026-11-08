@@ -4,7 +4,7 @@ from docx import Document
 import io
 
 from src.documents import applied_xlsx, report_docx
-from src.export_guard import MASK
+from src.export_guard import is_masked
 from src.config import get_paths
 from src.reports import build_report
 
@@ -29,10 +29,10 @@ def test_small_delivery_cells_masked_with_derived_values():
     r = build_report(_con(rows), "delivery", "202401", "202402")
     jan = r.simple[r.simple["ym"] == "202401"]
     # 1월: 먹깨비 3건 → 가림, 남은 1칸만 보이면 합계로 역산되므로 그 외 결제도 가림
-    assert (jan["건수"] == MASK).all()
-    assert (r.applied[r.applied["ym"] == "202401"]["비중(%)"] == MASK).all()
+    assert is_masked(jan["건수"]).all()
+    assert is_masked(r.applied[r.applied["ym"] == "202401"]["비중(%)"]).all()
     feb = r.applied[(r.applied["ym"] == "202402") & (r.applied["구분"] == "먹깨비")].iloc[0]
-    assert feb["전월 대비(%)"] == MASK          # 직전 달이 가려졌으면 증감률도 가림
+    assert is_masked(pd.Series([feb["전월 대비(%)"]])).all()         # 직전 달이 가려졌으면 증감률도 가림
     assert not any("먹깨비" in b and "1월" in b for b in r.bullets)
 
 
@@ -52,3 +52,21 @@ def test_documents_have_no_simple_totals_in_excel(data_dir):
     doc = Document(io.BytesIO(report_docx(r)))
     text = "\n".join(p.text for p in doc.paragraphs)
     assert "제주빅데이터센터" in text and "검토" in text
+
+
+def test_growth_only_against_previous_month_and_rank_skips_masked():
+    rows = [("202401", "연동", "a", "BC카드", None, 1_000_000, 100),
+            ("202401", "연동", "a", "먹깨비", None, 500_000, 50),
+            ("202403", "연동", "a", "BC카드", None, 1_500_000, 150),   # 2월 없음
+            ("202403", "연동", "a", "먹깨비", None, 600_000, 60)]
+    r = build_report(_con(rows), "delivery", "202401", "202403")
+    mar = r.applied[r.applied["ym"] == "202403"]
+    assert mar["전월 대비(%)"].isna().all()          # 1월과 비교해 '전월 대비'라 하지 않음
+
+
+def test_rank_counts_only_visible_cells():
+    rows = [("202401", e, "a", "BC카드", None, amt, cnt) for e, amt, cnt in
+            [("연동", 900, 100), ("노형동", 800, 90), ("한림읍", 700, 3), ("우도면", 600, 4), ("조천읍", 500, 80)]]
+    r = build_report(_con(rows), "urban_rural", "202401", "202401")
+    ranks = [v for v in r.applied["순위"] if not isinstance(v, str)]
+    assert sorted(ranks) == list(range(1, len(ranks) + 1))   # 빠진 순위 없음

@@ -74,6 +74,12 @@ class Session:
         self._hashes[path.name] = digest
         return path
 
+    def clear_uploads(self) -> None:
+        """올린 파일을 모두 지운다. 화면의 업로드 목록과 폴더 내용을 다시 맞출 때 쓴다."""
+        if self.uploads.exists():
+            _remove(self.uploads)
+        self._hashes.clear()
+
     def files(self) -> list[Path]:
         return sorted(self.uploads.glob("*.csv")) if self.uploads.exists() else []
 
@@ -98,11 +104,28 @@ def _remove(d: Path, retries: int = 3) -> None:
 
 
 def new_session(data_dir=None) -> Session:
-    purge_stale(data_dir)
+    """새 작업 공간. 센터 PC는 한 번에 한 이용자만 쓰므로, 남아 있는 이전 작업 공간은 모두 지운다
+    (브라우저를 새로고침하거나 [작업 종료]를 누르지 않고 떠난 경우)."""
+    purge_all(data_dir)
     sid = uuid.uuid4().hex[:12]
     d = sessions_root(data_dir) / sid
     d.mkdir(parents=True)
     return Session(sid, d)
+
+
+def purge_all(data_dir=None, keep: Path | None = None) -> list[Path]:
+    """keep을 뺀 모든 작업 공간을 지운다. 지우지 못한 폴더 목록을 돌려준다."""
+    root = sessions_root(data_dir)
+    failed: list[Path] = []
+    if not root.exists():
+        return failed
+    for d in root.iterdir():
+        if d.is_dir() and (keep is None or d.resolve() != Path(keep).resolve()):
+            try:
+                _remove(d, retries=1)
+            except CleanupError:
+                failed.append(d)
+    return failed
 
 
 def purge_stale(data_dir=None, hours: float = STALE_HOURS) -> list[Path]:

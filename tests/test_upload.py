@@ -95,3 +95,21 @@ def test_purge_stale(tmp_path):
     s = new_session(tmp_path / "work")
     assert purge_stale(tmp_path / "work", hours=-1) == []
     assert not s.dir.exists()
+
+
+def test_new_session_removes_leftover_workspaces(tmp_path):
+    from src.session import new_session, sessions_root
+    a = new_session(tmp_path)
+    (a.dir / "x.txt").write_text("이전 이용자")
+    b = new_session(tmp_path)              # 새로고침 = 새 작업 공간
+    assert not a.dir.exists() and b.dir.exists()
+    assert [p.name for p in sessions_root(tmp_path).iterdir()] == [b.id]
+
+
+def test_clear_uploads_forgets_removed_files(tmp_path):
+    from src.session import new_session
+    s = new_session(tmp_path)
+    s.save_upload("bad.csv", "a,b\n1,2\n".encode())
+    s.clear_uploads()
+    assert s.files() == []
+    assert s.save_upload("bad.csv", "a,b\n1,2\n".encode()) is not None   # 같은 내용도 다시 받을 수 있음

@@ -1,10 +1,10 @@
-"""TamnaWatch 화면 (1차 뼈대): ① 데이터 올리기 → ② 자동 요약 → 작업 종료(데이터 삭제).
+"""TamnaWatch 화면: ① 데이터 올리기 → ② 자동 요약 → ③ 기능(보고서·급증 구역·예산) → 작업 종료(데이터 삭제).
 
 실행: streamlit run app.py   (Windows는 run.bat, macOS는 run.sh)
-분석 기능(현황 보고서·급증 구역·예산 소진 계산)은 다음 단계에서 ② 아래에 붙인다.
 """
 from __future__ import annotations
 
+import duckdb
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -12,10 +12,12 @@ import streamlit as st
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
 from src import documents, reports, screening
-from src.export_guard import APPLIED, MASK, SIMPLE, export_decision, suppress
-from src.session import CleanupError, new_session
+from src.export_guard import APPLIED, SIMPLE, export_decision, is_masked, suppress
+from src.session import CleanupError, new_session, purge_all
 
-st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide")
+st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide",
+                   initial_sidebar_state="collapsed")
+RESULT_KEYS = ("con", "report", "screen", "demo")
 
 
 # ---------------------------------------------------------------------------
@@ -27,18 +29,28 @@ def _session():
     return st.session_state.sess
 
 
-def _end_session():
+def _reset_results():
     con = st.session_state.pop("con", None)
     if con is not None:
         con.close()
+    for k in RESULT_KEYS:
+        st.session_state.pop(k, None)
+
+
+def _end_session():
+    _reset_results()
     sess = st.session_state.pop("sess", None)
     st.session_state.built = None
-    if sess is not None:
-        try:
+    try:
+        if sess is not None:
             sess.close()
-            st.session_state.flash = ("success", "작업을 마쳤습니다. 올린 데이터와 결과를 모두 지웠습니다.")
-        except CleanupError as e:
-            st.session_state.flash = ("error", str(e))
+        left = purge_all()
+        if left:
+            raise CleanupError("일부 작업 폴더를 지우지 못했습니다. 프로그램을 닫은 뒤 직접 지워 주세요: "
+                               + ", ".join(str(p) for p in left))
+        st.session_state.flash = ("success", "작업을 마쳤습니다. 올린 데이터와 결과를 모두 지웠습니다.")
+    except CleanupError as e:
+        st.session_state.flash = ("error", str(e))
 
 
 def _con():
@@ -52,21 +64,21 @@ def _q(sql: str) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-st.title("📊 TamnaWatch")
-st.caption("탐나는전·카드 CSV를 올리면 요약하고, 센터 반출 기준에 맞는 결과물로 만들어 드립니다.")
+head, end_col = st.columns([5, 1])
+with head:
+    st.title("📊 TamnaWatch")
+    st.caption("탐나는전·카드 CSV를 올리면 요약하고, 센터 반출 기준에 맞는 결과물로 만들어 드립니다.")
+with end_col:
+    st.write("")
+    st.button("🧹 작업 종료", on_click=_end_session, type="primary", use_container_width=True,
+              help="올린 데이터와 결과를 모두 지웁니다. 센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요.")
+    st.caption("퇴실 전 꼭 눌러 주세요")
 
 if "flash" in st.session_state:
     kind, msg = st.session_state.pop("flash")
     getattr(st, kind)(msg)
 
 sess = _session()
-
-with st.sidebar:
-    st.subheader("작업 공간")
-    st.write(f"올린 파일 {len(sess.files())}개")
-    st.button("🧹 작업 종료 (데이터 모두 삭제)", on_click=_end_session, type="primary",
-              use_container_width=True)
-    st.caption("센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요. 다음 이용자에게 데이터가 남지 않습니다.")
 
 # ① 올리기 -------------------------------------------------------------------
 st.header("① 데이터 올리기")
@@ -82,21 +94,29 @@ with col_demo:
                      help="실제 데이터와 형식이 같은 가상 데이터입니다. 결과 수치는 실제가 아닙니다.")
 
 if uploaded and st.button("올린 파일로 시작", type="primary"):
+    _reset_results()
+    sess.clear_uploads()          # 화면의 업로드 목록과 폴더 내용을 똑같이 맞춘다(뺀 파일은 남지 않음)
     skipped = 0
     try:
         for f in uploaded:
             if sess.save_upload(f.name, f.getvalue()) is None:
                 skipped += 1
         with st.spinner("파일을 확인하고 합치는 중입니다..."):
-            st.session_state.pop("con", None)
-            st.session_state.pop("report", None)
-            st.session_state.pop("screen", None)
             st.session_state.built = sess.build()
             st.session_state.demo = False
         if skipped:
             st.info(f"똑같은 파일 {skipped}개는 한 번만 넣었습니다.")
     except (SchemaError, ValueError) as e:
-        st.error(str(e))
+        sess.clear_uploads()
+        st.session_state.built = None
+        st.error(f"{e}\n\n문제가 있는 파일을 목록에서 빼고 다시 [올린 파일로 시작]을 눌러 주세요.")
+    except duckdb.Error as e:
+        sess.clear_uploads()
+        st.session_state.built = None
+        st.error("파일 안의 값 형식이 센터 데이터와 다릅니다(예: 금액에 쉼표, 날짜에 '-'). "
+                 "센터 화면에서 받은 CSV를 고치지 말고 그대로 올려 주세요.")
+        with st.expander("자세한 오류 (센터 담당자용)"):
+            st.code(str(e)[:800])
 
 if demo:
     syn = get_paths().synthetic
@@ -105,9 +125,7 @@ if demo:
         st.error("시험용 데이터가 없습니다. 먼저 `python -m src.seeder`를 실행해 주세요.")
     else:
         with st.spinner("시험용 데이터를 불러오는 중입니다 (약 10초)..."):
-            st.session_state.pop("con", None)
-            st.session_state.pop("report", None)
-            st.session_state.pop("screen", None)
+            _reset_results()
             st.session_state.built = build_from_files([lc], [bc], sess.db,
                                                       region_xwalk=syn / "region_crosswalk.csv",
                                                       source="synthetic")
@@ -146,7 +164,7 @@ c4.metric("카드와 비교 못 하는 업종", f"{_f('biz_noncomparable_share')
 checks = []
 if _f("lc_excluded_rows"):
     checks.append(f"금액·건수가 0이거나 빈 행 {int(_f('lc_excluded_rows')):,}개는 계산에서 뺐습니다.")
-if _f("region_unmatched_share") > 0.01:
+if _f("bc_rows") > 0 and _f("region_unmatched_share") > 0.01:   # 지역 연결은 1-08과 비교할 때만 필요
     checks.append(f"지역 연결표에 없는 읍면동 결제액이 {_f('region_unmatched_share'):.1%}입니다.")
 if _f("biz_unlisted_share") > 0.01:
     checks.append(f"업종 연결표에 없는 업종 결제액이 {_f('biz_unlisted_share'):.1%}입니다. 연결표 보완이 필요합니다.")
@@ -165,7 +183,7 @@ with left:
     fig = px.bar(plot, x="월", y="결제액_억원", labels={"결제액_억원": "결제액(억 원)"})
     fig.update_xaxes(type="category")
     st.plotly_chart(fig, use_container_width=True)
-    d = export_decision(SIMPLE, "png", "all", has_small_cells=not rep.ok)
+    d = export_decision(SIMPLE, "png", "all", has_small_cells=rep.primary > 0)
     st.caption(("✅ 반출 가능: " if d.allowed else "⛔ 반출 불가: ") + d.reason)
 
 with right:
@@ -204,7 +222,7 @@ with tab_report:
                 st.write("• " + line)
             for n in r.notes:
                 st.caption("🔒 " + n)
-            shown = r.simple[r.simple["건수"] != MASK].copy()
+            shown = r.simple[~is_masked(r.simple["건수"])].copy()
             shown["월"] = shown["ym"].str[:4] + "." + shown["ym"].str[4:]
             shown["결제액(억 원)"] = shown["결제액"].astype(float) / 1e8
             g1, g2 = st.columns(2)
@@ -215,7 +233,7 @@ with tab_report:
                 d = export_decision(SIMPLE, "png", "emd")
                 st.caption(("✅ " if d.allowed else "⛔ ") + d.reason + " (그래프 오른쪽 위 📷로 PNG 저장)")
             with g2:
-                ap = r.applied[r.applied["비중(%)"] != MASK].copy()
+                ap = r.applied[~is_masked(r.applied["비중(%)"])].copy()
                 ap["월"] = ap["ym"].str[:4] + "." + ap["ym"].str[4:]
                 ap["비중(%)"] = ap["비중(%)"].astype(float)
                 fig2 = px.line(ap, x="월", y="비중(%)", color="구분", markers=True, title="월별 비중(%)")
@@ -238,8 +256,6 @@ with tab_screen:
     st.write("탐나는전 결제가 **평소와 다르게 늘어난 구역**을 골라 이유와 함께 보여 줍니다. "
              "적발이 아니라 **현장 확인이 필요한 후보**입니다.")
     if st.button("확인이 필요한 구역 찾기", type="primary"):
-        if _f("bc_rows") == 0:
-            st.warning("카드 이용 현황(1-08) 파일이 없어 '일반 카드와 비교'는 건너뜁니다. 함께 올리면 더 정확합니다.")
         with st.spinner("일반 카드와 비교하고, 일별로 확인하는 중입니다..."):
             st.session_state.screen = screening.run(_con())
     res = st.session_state.get("screen")
@@ -248,7 +264,11 @@ with tab_screen:
             for line in res.steps:
                 st.write("• " + line)
             st.caption("기준값은 config/detector.yaml에서 바꿀 수 있습니다.")
-        if res.candidates.empty:
+        for msg in res.skipped:
+            st.warning("판단 불가: " + msg)
+        if res.candidates.empty and res.skipped:
+            st.info("데이터가 부족해 판단하지 못한 단계가 있습니다. 위 안내대로 파일을 더 올린 뒤 다시 실행해 주세요.")
+        elif res.candidates.empty:
             st.success("확인이 필요한 구역이 없습니다.")
         else:
             st.subheader(f"확인이 필요한 구역 {len(res.candidates)}곳")

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .export_guard import MASK, suppress
+from .export_guard import MASK, MASK_SECONDARY, is_masked, suppress
 
 REPORTS = {
     "area": "동네별 현황",
@@ -61,8 +61,10 @@ def _long(con, kind: str, start: str, end: str, area: str | None) -> pd.DataFram
         if not area:
             raise ValueError("동네별 현황은 읍면동을 골라야 합니다.")
         where += f" AND emd = {_sql_str(area)}"
+        # 상위 업종은 기간과 상관없이 전체 데이터 기준으로 고정한다. 기간마다 바뀌면 두 보고서의
+        # '기타 업종' 차이로 가린 칸을 역산할 수 있다.
         top = [r[0] for r in con.execute(
-            f"SELECT biz_nm FROM vw_lc_daily WHERE {where} GROUP BY biz_nm "
+            f"SELECT biz_nm FROM vw_lc_daily WHERE emd = {_sql_str(area)} GROUP BY biz_nm "
             f"ORDER BY SUM(amount) DESC LIMIT {TOP_BIZ}").fetchall()]
         names = ", ".join(_sql_str(t) for t in top) or "''"
         cat = f"CASE WHEN biz_nm IN ({names}) THEN biz_nm ELSE '기타 업종' END"
@@ -80,24 +82,35 @@ def _long(con, kind: str, start: str, end: str, area: str | None) -> pd.DataFram
     """).df()
 
 
-def _applied(df: pd.DataFrame, masked: pd.Series) -> pd.DataFrame:
-    """비중·전월 대비·순위. 가린 칸에서 나온 값은 가린다."""
-    d = df[["ym", "구분", "결제액"]].copy()
-    d["비중(%)"] = d["결제액"] / d.groupby("ym")["결제액"].transform("sum") * 100
-    d = d.sort_values(["구분", "ym"])
-    prev = d.groupby("구분")["결제액"].shift(1)
-    prev_masked = masked.reindex(d.index).groupby(d["구분"]).shift(1).astype("boolean").fillna(False).astype(bool)
-    d["전월 대비(%)"] = (d["결제액"] / prev - 1) * 100
-    d["순위"] = d.groupby("ym")["결제액"].rank(ascending=False, method="min").astype(int)
-    d = d.sort_index()
-    m = masked.reindex(d.index)
-    out = d[["ym", "구분"]].copy()
-    for c in ("비중(%)", "전월 대비(%)"):
-        out[c] = pd.Series([round(float(v), 1) if pd.notna(v) and np.isfinite(v) else None
-                            for v in d[c]], index=d.index, dtype=object)
-    out["순위"] = d["순위"].astype(object)
-    out.loc[m, ["비중(%)", "전월 대비(%)", "순위"]] = MASK
-    out.loc[prev_masked & ~m, "전월 대비(%)"] = MASK
+def _applied(df: pd.DataFrame, masked: pd.Series, start: str, end: str) -> pd.DataFrame:
+    """비중·전월 대비·순위. 가린 칸에서 나온 값은 가린다.
+
+    - 전월 대비는 바로 앞 달과만 비교한다(앞 달에 결제가 없으면 비우고, 앞 달이 가려졌으면 가림).
+    - 순위는 가리지 않은 칸끼리만 매긴다(가린 칸을 넣으면 빠진 순위로 위치가 드러남).
+    """
+    months = [p.strftime("%Y%m") for p in pd.period_range(pd.Period(start, "M"), pd.Period(end, "M"), freq="M")]
+    amt = df.pivot_table(index="ym", columns="구분", values="결제액", aggfunc="sum").reindex(months)
+    msk = (pd.Series(masked.values, index=pd.MultiIndex.from_frame(df[["ym", "구분"]]))
+           .unstack().reindex(index=months, columns=amt.columns).astype("boolean").fillna(False).astype(bool))
+    prev_amt, prev_msk = amt.shift(1), msk.shift(1, fill_value=False)
+
+    out = df[["ym", "구분"]].copy()
+    share = df["결제액"] / df.groupby("ym")["결제액"].transform("sum") * 100
+    growth, prev_hidden = [], []
+    for ym, cat, a in zip(df["ym"], df["구분"], df["결제액"]):
+        p = prev_amt.at[ym, cat]
+        growth.append((a / p - 1) * 100 if pd.notna(p) and p > 0 else None)
+        prev_hidden.append(bool(prev_msk.at[ym, cat]))
+    rank = df["결제액"].where(~masked).groupby(df["ym"]).rank(ascending=False, method="min")
+
+    def r1(v):
+        return round(float(v), 1) if v is not None and pd.notna(v) and np.isfinite(float(v)) else None
+
+    out["비중(%)"] = pd.Series([r1(v) for v in share], index=df.index, dtype=object)
+    out["전월 대비(%)"] = pd.Series([r1(v) for v in growth], index=df.index, dtype=object)
+    out["순위"] = pd.Series([int(v) if pd.notna(v) else None for v in rank], index=df.index, dtype=object)
+    out.loc[masked, ["비중(%)", "전월 대비(%)", "순위"]] = MASK_SECONDARY
+    out.loc[pd.Series(prev_hidden, index=df.index) & ~masked, "전월 대비(%)"] = MASK_SECONDARY
     return out
 
 
@@ -128,7 +141,7 @@ def _bullets(kind: str, simple: pd.DataFrame, applied: pd.DataFrame, masked: pd.
                 up = diff.idxmax()
                 out.append(f"비중이 가장 많이 늘어난 구분은 '{up}'({diff[up]:+.1f}%p)입니다.")
     if masked.any():
-        out.append(f"10 미만이거나 역산될 수 있는 {int(masked.sum())}개 칸은 '{MASK}'으로 가렸습니다.")
+        out.append(f"10 미만이거나 역산될 수 있는 {int(masked.sum())}개 칸은 '{MASK}'·'{MASK_SECONDARY}'로 가렸습니다.")
     return out
 
 
@@ -145,8 +158,8 @@ def build_report(con, kind: str, start: str, end: str, area: str | None = None) 
         return ReportResult(kind, title, (start, end), df, df, ["선택한 조건에 맞는 결제가 없습니다."],
                             all_masked=True)
     masked_df, rep = suppress(df, ["건수"], ["결제액"], group_cols=["ym"])
-    masked = masked_df["건수"].eq(MASK)
-    applied = _applied(df, masked)
+    masked = is_masked(masked_df["건수"])
+    applied = _applied(df, masked, start, end)
     bullets = _bullets(kind, masked_df, applied, masked, df, start, end)
     return ReportResult(kind, title, (start, end), masked_df, applied, bullets, rep.notes,
                         all_masked=not rep.ok)
