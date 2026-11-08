@@ -25,11 +25,15 @@ if not exist ".venv\installed.ok" (
   echo ok> ".venv\installed.ok"
 )
 
-REM ---- 3. 실행 ----
-".venv\Scripts\python.exe" -m src.data_pipeline %* || goto :fail
-echo.
-echo 완료되었습니다.
-pause
+REM ---- 3. 시험용 데이터 준비 (처음 한 번) ----
+if not exist "data\synthetic\tb_local_currency.parquet" (
+  echo 시험용 데이터를 만듭니다. 1~2분 걸립니다...
+  ".venv\Scripts\python.exe" -m src.seeder || goto :fail
+)
+
+REM ---- 4. 화면 열기 ----
+echo 브라우저에서 TamnaWatch 화면이 열립니다. 끝낼 때는 화면에서 [작업 종료]를 누른 뒤 이 창을 닫으세요.
+".venv\Scripts\python.exe" -m streamlit run app.py --server.port 8501 --browser.gatherUsageStats false || goto :fail
 exit /b 0
 
 :fail

@@ -1,0 +1,175 @@
+"""TamnaWatch 화면 (1차 뼈대): ① 데이터 올리기 → ② 자동 요약 → 작업 종료(데이터 삭제).
+
+실행: streamlit run app.py   (Windows는 run.bat, macOS는 run.sh)
+분석 기능(현황 보고서·급증 구역·예산 소진 계산)은 다음 단계에서 ② 아래에 붙인다.
+"""
+from __future__ import annotations
+
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from src.config import get_paths
+from src.data_pipeline import SchemaError, build_from_files, connect_readonly
+from src.export_guard import SIMPLE, export_decision, suppress
+from src.session import CleanupError, new_session
+
+st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide")
+
+
+# ---------------------------------------------------------------------------
+# 작업 공간
+def _session():
+    if "sess" not in st.session_state:
+        st.session_state.sess = new_session()
+        st.session_state.built = None
+    return st.session_state.sess
+
+
+def _end_session():
+    con = st.session_state.pop("con", None)
+    if con is not None:
+        con.close()
+    sess = st.session_state.pop("sess", None)
+    st.session_state.built = None
+    if sess is not None:
+        try:
+            sess.close()
+            st.session_state.flash = ("success", "작업을 마쳤습니다. 올린 데이터와 결과를 모두 지웠습니다.")
+        except CleanupError as e:
+            st.session_state.flash = ("error", str(e))
+
+
+def _con():
+    if "con" not in st.session_state:
+        st.session_state.con = connect_readonly(db_path=_session().db)
+    return st.session_state.con
+
+
+def _q(sql: str) -> pd.DataFrame:
+    return _con().execute(sql).df()
+
+
+# ---------------------------------------------------------------------------
+st.title("📊 TamnaWatch")
+st.caption("탐나는전·카드 CSV를 올리면 요약하고, 센터 반출 기준에 맞는 결과물로 만들어 드립니다.")
+
+if "flash" in st.session_state:
+    kind, msg = st.session_state.pop("flash")
+    getattr(st, kind)(msg)
+
+sess = _session()
+
+with st.sidebar:
+    st.subheader("작업 공간")
+    st.write(f"올린 파일 {len(sess.files())}개")
+    st.button("🧹 작업 종료 (데이터 모두 삭제)", on_click=_end_session, type="primary",
+              use_container_width=True)
+    st.caption("센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요. 다음 이용자에게 데이터가 남지 않습니다.")
+
+# ① 올리기 -------------------------------------------------------------------
+st.header("① 데이터 올리기")
+st.write("센터 화면에서 내려받은 **월별 CSV**를 한꺼번에 올려 주세요. "
+         "탐나는전(1-32)과 카드 이용 현황(1-08)은 컬럼을 보고 자동으로 구분합니다.")
+
+col_up, col_demo = st.columns([3, 1])
+with col_up:
+    uploaded = st.file_uploader("CSV 파일", type=["csv"], accept_multiple_files=True,
+                                label_visibility="collapsed")
+with col_demo:
+    demo = st.button("시험용 데이터로 둘러보기", use_container_width=True,
+                     help="실제 데이터와 형식이 같은 가상 데이터입니다. 결과 수치는 실제가 아닙니다.")
+
+if uploaded and st.button("올린 파일로 시작", type="primary"):
+    skipped = 0
+    try:
+        for f in uploaded:
+            if sess.save_upload(f.name, f.getvalue()) is None:
+                skipped += 1
+        with st.spinner("파일을 확인하고 합치는 중입니다..."):
+            st.session_state.pop("con", None)
+            st.session_state.built = sess.build()
+            st.session_state.demo = False
+        if skipped:
+            st.info(f"똑같은 파일 {skipped}개는 한 번만 넣었습니다.")
+    except (SchemaError, ValueError) as e:
+        st.error(str(e))
+
+if demo:
+    syn = get_paths().synthetic
+    lc, bc = syn / "tb_local_currency.parquet", syn / "tb_bc_jeju_emd_v02.parquet"
+    if not lc.exists():
+        st.error("시험용 데이터가 없습니다. 먼저 `python -m src.seeder`를 실행해 주세요.")
+    else:
+        with st.spinner("시험용 데이터를 불러오는 중입니다 (약 10초)..."):
+            st.session_state.pop("con", None)
+            st.session_state.built = build_from_files([lc], [bc], sess.db,
+                                                      region_xwalk=syn / "region_crosswalk.csv",
+                                                      source="synthetic")
+            st.session_state.demo = True
+
+if not st.session_state.get("built"):
+    st.stop()
+
+# ② 자동 요약 -----------------------------------------------------------------
+st.header("② 자동 요약")
+if st.session_state.get("demo"):
+    st.warning("시험용(가상) 데이터입니다. 아래 수치는 실제 제주 데이터가 아닙니다.")
+
+dq = dict(_q("SELECT metric, value FROM vw_data_quality").itertuples(index=False))
+
+
+def _f(key, default=0.0):
+    try:
+        return float(dq.get(key) or default)
+    except ValueError:
+        return default
+
+
+c1, c2, c3, c4 = st.columns(4)
+def _ym(v):
+    v = (v or "").replace("-", "")
+    return f"{v[:4]}.{v[4:6]}" if len(v) >= 6 else "-"
+
+
+c1.metric("탐나는전 기간", f"{_ym(dq.get('lc_date_min'))}~{_ym(dq.get('lc_date_max'))}")
+c2.metric("탐나는전 개월 수", f"{int(_f('lc_months'))}개월")
+c3.metric("카드(1-08) 기간", f"{_ym(dq.get('bc_ym_min'))}~{_ym(dq.get('bc_ym_max'))}")
+c4.metric("카드와 비교 못 하는 업종", f"{_f('biz_noncomparable_share'):.1%}",
+          help="1-08 카드 데이터에 없는 업종(귀금속점 등)의 결제액 비중")
+
+checks = []
+if _f("lc_excluded_rows"):
+    checks.append(f"금액·건수가 0이거나 빈 행 {int(_f('lc_excluded_rows')):,}개는 계산에서 뺐습니다.")
+if _f("region_unmatched_share") > 0.01:
+    checks.append(f"지역 연결표에 없는 읍면동 결제액이 {_f('region_unmatched_share'):.1%}입니다.")
+if _f("biz_unlisted_share") > 0.01:
+    checks.append(f"업종 연결표에 없는 업종 결제액이 {_f('biz_unlisted_share'):.1%}입니다. 연결표 보완이 필요합니다.")
+with st.expander("데이터 점검 결과", expanded=bool(checks)):
+    for c in checks or ["특이 사항이 없습니다."]:
+        st.write("• " + c)
+
+# 월별 추이: 합계(단순집계) → 그림·보고서로만 반출 가능
+monthly = _q("SELECT ym, SUM(amount) AS amount, SUM(cnt) AS cnt FROM vw_lc_daily GROUP BY ym ORDER BY ym")
+masked, rep = suppress(monthly, ["cnt"], ["amount"])
+left, right = st.columns([2, 1])
+with left:
+    st.subheader("월별 탐나는전 결제액")
+    plot = monthly.assign(월=monthly["ym"].str[:4] + "." + monthly["ym"].str[4:],
+                          결제액_억원=monthly["amount"] / 1e8)
+    fig = px.bar(plot, x="월", y="결제액_억원", labels={"결제액_억원": "결제액(억 원)"})
+    fig.update_xaxes(type="category")
+    st.plotly_chart(fig, use_container_width=True)
+    d = export_decision(SIMPLE, "png", "all", has_small_cells=not rep.ok)
+    st.caption(("✅ 반출 가능: " if d.allowed else "⛔ 반출 불가: ") + d.reason)
+
+with right:
+    st.subheader("결제액 상위 읍면동")
+    top = _q("""SELECT emd AS 읍면동, SUM(amount) AS amount, SUM(cnt) AS cnt
+                FROM vw_lc_daily GROUP BY emd ORDER BY amount DESC LIMIT 10""")
+    top_m, top_rep = suppress(top, ["cnt"], ["amount"])
+    top_m["결제액(억 원)"] = [v if isinstance(v, str) else round(v / 1e8, 1) for v in top_m["amount"]]
+    st.dataframe(top_m[["읍면동", "결제액(억 원)"]], hide_index=True, use_container_width=True)
+    st.caption("센터 안 화면에서만 볼 수 있습니다. 합계 표는 CSV·엑셀로 반출할 수 없습니다.")
+
+st.info("다음 단계에서 이 아래에 📝 현황 보고서 · 🔎 급증 구역 확인 · ⏱️ 예산 소진 계산이 붙습니다.")

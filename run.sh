@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# TamnaWatch 실행 (macOS / Linux): 가상환경 준비 → 데이터베이스 생성 (화면은 3단계에서 추가)
+# TamnaWatch 실행 (macOS / Linux): 가상환경 준비 → 시험용 데이터 준비 → 화면 열기
 set -euo pipefail
 cd "$(dirname "$0")"
 PY="${PYTHON:-python3}"
@@ -12,4 +12,5 @@ if [ ! -f .venv/installed.ok ]; then
   .venv/bin/python -m pip install -q -r requirements.txt
   echo ok > .venv/installed.ok
 fi
-.venv/bin/python -m src.data_pipeline "$@"
+[ -f data/synthetic/tb_local_currency.parquet ] || .venv/bin/python -m src.seeder
+.venv/bin/python -m streamlit run app.py --server.port 8501 --browser.gatherUsageStats false
