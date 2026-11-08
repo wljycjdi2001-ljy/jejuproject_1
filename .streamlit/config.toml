@@ -1,0 +1,14 @@
+# TamnaWatch 화면 설정
+[client]
+toolbarMode = "minimal"        # 개발용 메뉴(Deploy 등) 숨김
+
+[server]
+maxUploadSize = 2048           # MB. 여러 달 CSV를 한꺼번에 올릴 수 있게
+
+[browser]
+gatherUsageStats = false       # 외부로 사용 통계를 보내지 않음
+
+[theme]
+base = "light"
+primaryColor = "#1F6F8B"
+textColor = "#1F2933"

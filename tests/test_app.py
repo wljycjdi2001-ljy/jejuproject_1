@@ -15,11 +15,20 @@ def test_demo_summary_and_cleanup():
     demo = next(b for b in at.button if b.label == "시험용 데이터로 둘러보기")
     demo.click().run()
     assert not at.exception
-    assert any("자동 요약" in h.value for h in at.header)
+    assert any("한눈에 보기" in m.value for m in at.markdown)
+    # 추천 버튼 한 번으로 보고서가 만들어진다
+    sug = next(b for b in at.button if "업종별 현황 보기" in b.label)
+    sug.click().run()
+    assert not at.exception
+    assert at.session_state.report.bullets
     make = next(b for b in at.button if b.label == "보고서 만들기")
     make.click().run()
     assert not at.exception
-    assert at.session_state.report.bullets
+    # 추천 버튼으로 급증 구역 찾기
+    scr = next(b for b in at.button if "확인이 필요한 구역 찾기" in b.label)
+    scr.click().run()
+    assert not at.exception
+    assert len(at.session_state.screen.candidates) == 4
     sess_dir = at.session_state.sess.dir
     end = next(b for b in at.button if "작업 종료" in b.label)
     end.click().run()

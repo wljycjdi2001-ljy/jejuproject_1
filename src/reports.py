@@ -126,6 +126,13 @@ def _bullets(kind: str, simple: pd.DataFrame, applied: pd.DataFrame, masked: pd.
         share = applied.loc[top.name, "비중(%)"]
         label = "기타를 뺀 결제액 1위" if df["구분"].isin(RESIDUAL).any() else "결제액 1위"
         out.append(f"{_ym(last)} {label}는 '{top['구분']}'이며 비중은 {share}%입니다.")
+    num = applied[~masked & ~df["구분"].isin(RESIDUAL)].copy()
+    num = num[num["전월 대비(%)"].map(lambda v: isinstance(v, (int, float)))]
+    if not num.empty:
+        big = num.loc[num["전월 대비(%)"].astype(float).abs().idxmax()]
+        g = float(big["전월 대비(%)"])
+        if abs(g) >= 20:
+            out.append(f"가장 크게 변한 곳은 {_ym(big['ym'])} '{big['구분']}'으로, 전월 대비 {g:+.1f}%입니다.")
     first = df["ym"].min()
     if first != last:
         tot = df.groupby("ym")["결제액"].sum()      # 전체 합계: 가린 칸의 합이 10 이상이라 역산 불가
