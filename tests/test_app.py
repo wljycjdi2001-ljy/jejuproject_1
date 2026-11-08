@@ -16,6 +16,10 @@ def test_demo_summary_and_cleanup():
     demo.click().run()
     assert not at.exception
     assert any("자동 요약" in h.value for h in at.header)
+    make = next(b for b in at.button if b.label == "보고서 만들기")
+    make.click().run()
+    assert not at.exception
+    assert at.session_state.report.bullets
     sess_dir = at.session_state.sess.dir
     end = next(b for b in at.button if "작업 종료" in b.label)
     end.click().run()

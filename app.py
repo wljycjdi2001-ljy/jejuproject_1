@@ -11,7 +11,8 @@ import streamlit as st
 
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
-from src.export_guard import SIMPLE, export_decision, suppress
+from src import documents, reports
+from src.export_guard import APPLIED, MASK, SIMPLE, export_decision, suppress
 from src.session import CleanupError, new_session
 
 st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide")
@@ -88,6 +89,7 @@ if uploaded and st.button("올린 파일로 시작", type="primary"):
                 skipped += 1
         with st.spinner("파일을 확인하고 합치는 중입니다..."):
             st.session_state.pop("con", None)
+            st.session_state.pop("report", None)
             st.session_state.built = sess.build()
             st.session_state.demo = False
         if skipped:
@@ -103,6 +105,7 @@ if demo:
     else:
         with st.spinner("시험용 데이터를 불러오는 중입니다 (약 10초)..."):
             st.session_state.pop("con", None)
+            st.session_state.pop("report", None)
             st.session_state.built = build_from_files([lc], [bc], sess.db,
                                                       region_xwalk=syn / "region_crosswalk.csv",
                                                       source="synthetic")
@@ -172,4 +175,64 @@ with right:
     st.dataframe(top_m[["읍면동", "결제액(억 원)"]], hide_index=True, use_container_width=True)
     st.caption("센터 안 화면에서만 볼 수 있습니다. 합계 표는 CSV·엑셀로 반출할 수 없습니다.")
 
-st.info("다음 단계에서 이 아래에 📝 현황 보고서 · 🔎 급증 구역 확인 · ⏱️ 예산 소진 계산이 붙습니다.")
+# ③ 무엇을 할까요? ------------------------------------------------------------
+st.header("③ 무엇을 할까요?")
+tab_report, tab_screen, tab_budget = st.tabs(["📝 현황 보고서", "🔎 급증 구역 확인", "⏱️ 예산 소진 계산"])
+
+with tab_report:
+    ms = reports.months(_con())
+    a, b, c = st.columns([2, 2, 3])
+    kind = a.selectbox("보고서 종류", list(reports.REPORTS), format_func=reports.REPORTS.get)
+    area = None
+    if kind == "area":
+        area = b.selectbox("읍면동", reports.areas(_con()), help="결제액이 많은 순서입니다.")
+    default_start = ms[max(0, len(ms) - 12)]
+    start, end = c.select_slider("기간", options=ms, value=(default_start, ms[-1]),
+                                 format_func=lambda v: f"{v[:4]}.{v[4:]}")
+    if st.button("보고서 만들기", type="primary"):
+        st.session_state.report = reports.build_report(_con(), kind, start, end, area)
+
+    r = st.session_state.get("report")
+    if r is not None:
+        st.subheader(f"{r.title} ({r.period[0][:4]}.{r.period[0][4:]}~{r.period[1][:4]}.{r.period[1][4:]})")
+        if r.all_masked:
+            st.error("10 미만 칸이 많아 보여 줄 수 있는 결과가 없습니다. 기간을 늘리거나 더 넓은 지역으로 다시 만들어 주세요.")
+        else:
+            for line in r.bullets:
+                st.write("• " + line)
+            for n in r.notes:
+                st.caption("🔒 " + n)
+            shown = r.simple[r.simple["건수"] != MASK].copy()
+            shown["월"] = shown["ym"].str[:4] + "." + shown["ym"].str[4:]
+            shown["결제액(억 원)"] = shown["결제액"].astype(float) / 1e8
+            g1, g2 = st.columns(2)
+            with g1:
+                fig = px.bar(shown, x="월", y="결제액(억 원)", color="구분", title="월별 결제액")
+                fig.update_xaxes(type="category")
+                st.plotly_chart(fig, use_container_width=True)
+                d = export_decision(SIMPLE, "png", "emd")
+                st.caption(("✅ " if d.allowed else "⛔ ") + d.reason + " (그래프 오른쪽 위 📷로 PNG 저장)")
+            with g2:
+                ap = r.applied[r.applied["비중(%)"] != MASK].copy()
+                ap["월"] = ap["ym"].str[:4] + "." + ap["ym"].str[4:]
+                ap["비중(%)"] = ap["비중(%)"].astype(float)
+                fig2 = px.line(ap, x="월", y="비중(%)", color="구분", markers=True, title="월별 비중(%)")
+                fig2.update_xaxes(type="category")
+                st.plotly_chart(fig2, use_container_width=True)
+                st.caption("✅ " + export_decision(APPLIED, "png", "emd").reason)
+            with st.expander("비중·증감률 표 보기"):
+                st.dataframe(r.applied.rename(columns={"ym": "월"}), hide_index=True, use_container_width=True)
+            d1, d2 = st.columns(2)
+            d1.download_button("📄 보고서 초안 받기 (Word)", documents.report_docx(r),
+                               file_name=f"현황보고서_{r.kind}_{r.period[0]}_{r.period[1]}.docx",
+                               use_container_width=True)
+            d1.caption("✅ " + export_decision(SIMPLE, "report", "emd").reason)
+            d2.download_button("📊 비중·증감률 표 받기 (엑셀)", documents.applied_xlsx(r),
+                               file_name=f"비중증감률_{r.kind}_{r.period[0]}_{r.period[1]}.xlsx",
+                               use_container_width=True)
+            d2.caption("✅ " + export_decision(APPLIED, "xlsx", "emd").reason)
+
+with tab_screen:
+    st.info("다음 단계에서 추가됩니다.")
+with tab_budget:
+    st.info("다음 단계에서 추가됩니다.")

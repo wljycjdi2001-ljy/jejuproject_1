@@ -1,0 +1,152 @@
+"""현황 보고서 집계 (도구 ③).
+
+보고서 4종은 모두 같은 모양으로 만든다: "월 × 구분" 표.
+  동네별 현황   — 한 읍면동 안의 업종(상위 7개 + 기타)
+  전통시장      — 시장별 + 시장 외
+  동지역·읍면   — 동 / 읍 / 면
+  공공배달앱    — 먹깨비 / 그 외 결제
+
+결과는 두 가지로 나눈다 (반출 정책 2026.09.01).
+  simple  : 월별 결제액·건수(단순집계) → 그림·보고서로만 반출
+  applied : 월별 비중(%)·전월 대비 증감률(%)·순위(응용집계) → 엑셀로도 반출
+가린 칸(10 미만 + 역산 방지)은 비중·증감률도 함께 가린다.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from .export_guard import MASK, suppress
+
+REPORTS = {
+    "area": "동네별 현황",
+    "market": "전통시장",
+    "urban_rural": "동지역·읍면",
+    "delivery": "공공배달앱(먹깨비)",
+}
+TOP_BIZ = 7
+RESIDUAL = {"기타 업종", "시장 외", "그 외 결제"}   # "나머지" 구분은 1위 문장에서 뺀다
+
+
+@dataclass
+class ReportResult:
+    kind: str
+    title: str
+    period: tuple[str, str]
+    simple: pd.DataFrame            # ym, 구분, 결제액, 건수 (가림 적용)
+    applied: pd.DataFrame           # ym, 구분, 비중(%), 전월 대비(%), 순위 (가림 적용)
+    bullets: list[str]
+    notes: list[str] = field(default_factory=list)
+    all_masked: bool = False
+
+
+def _sql_str(v: str) -> str:
+    return "'" + v.replace("'", "''") + "'"
+
+
+def months(con) -> list[str]:
+    return [r[0] for r in con.execute("SELECT DISTINCT ym FROM vw_lc_daily ORDER BY ym").fetchall()]
+
+
+def areas(con) -> list[str]:
+    return [r[0] for r in con.execute(
+        "SELECT emd FROM vw_lc_daily GROUP BY emd ORDER BY SUM(amount) DESC").fetchall()]
+
+
+def _long(con, kind: str, start: str, end: str, area: str | None) -> pd.DataFrame:
+    where = f"ym BETWEEN {_sql_str(start)} AND {_sql_str(end)}"
+    if kind == "area":
+        if not area:
+            raise ValueError("동네별 현황은 읍면동을 골라야 합니다.")
+        where += f" AND emd = {_sql_str(area)}"
+        top = [r[0] for r in con.execute(
+            f"SELECT biz_nm FROM vw_lc_daily WHERE {where} GROUP BY biz_nm "
+            f"ORDER BY SUM(amount) DESC LIMIT {TOP_BIZ}").fetchall()]
+        names = ", ".join(_sql_str(t) for t in top) or "''"
+        cat = f"CASE WHEN biz_nm IN ({names}) THEN biz_nm ELSE '기타 업종' END"
+    elif kind == "market":
+        cat = "COALESCE(NULLIF(TRIM(mrkt_nm), ''), '시장 외')"
+    elif kind == "urban_rural":
+        cat = "CASE WHEN emd LIKE '%읍' THEN '읍' WHEN emd LIKE '%면' THEN '면' ELSE '동' END"
+    elif kind == "delivery":
+        cat = "CASE WHEN card_nm = '먹깨비' THEN '먹깨비' ELSE '그 외 결제' END"
+    else:
+        raise ValueError(f"알 수 없는 보고서: {kind}")
+    return con.execute(f"""
+        SELECT ym, {cat} AS 구분, SUM(amount) AS 결제액, SUM(cnt) AS 건수
+        FROM vw_lc_daily WHERE {where} GROUP BY ALL ORDER BY ym, 결제액 DESC
+    """).df()
+
+
+def _applied(df: pd.DataFrame, masked: pd.Series) -> pd.DataFrame:
+    """비중·전월 대비·순위. 가린 칸에서 나온 값은 가린다."""
+    d = df[["ym", "구분", "결제액"]].copy()
+    d["비중(%)"] = d["결제액"] / d.groupby("ym")["결제액"].transform("sum") * 100
+    d = d.sort_values(["구분", "ym"])
+    prev = d.groupby("구분")["결제액"].shift(1)
+    prev_masked = masked.reindex(d.index).groupby(d["구분"]).shift(1).astype("boolean").fillna(False).astype(bool)
+    d["전월 대비(%)"] = (d["결제액"] / prev - 1) * 100
+    d["순위"] = d.groupby("ym")["결제액"].rank(ascending=False, method="min").astype(int)
+    d = d.sort_index()
+    m = masked.reindex(d.index)
+    out = d[["ym", "구분"]].copy()
+    for c in ("비중(%)", "전월 대비(%)"):
+        out[c] = pd.Series([round(float(v), 1) if pd.notna(v) and np.isfinite(v) else None
+                            for v in d[c]], index=d.index, dtype=object)
+    out["순위"] = d["순위"].astype(object)
+    out.loc[m, ["비중(%)", "전월 대비(%)", "순위"]] = MASK
+    out.loc[prev_masked & ~m, "전월 대비(%)"] = MASK
+    return out
+
+
+def _bullets(kind: str, simple: pd.DataFrame, applied: pd.DataFrame, masked: pd.Series,
+             df: pd.DataFrame, start: str, end: str) -> list[str]:
+    """숫자는 모두 위 표에서 가져온다(가린 칸은 쓰지 않음)."""
+    out: list[str] = []
+    last = df["ym"].max()
+    ok = ~masked
+    cur = df[(df["ym"] == last) & ok & ~df["구분"].isin(RESIDUAL)].sort_values("결제액", ascending=False)
+    if not cur.empty:
+        top = cur.iloc[0]
+        share = applied.loc[top.name, "비중(%)"]
+        label = "기타를 뺀 결제액 1위" if df["구분"].isin(RESIDUAL).any() else "결제액 1위"
+        out.append(f"{_ym(last)} {label}는 '{top['구분']}'이며 비중은 {share}%입니다.")
+    first = df["ym"].min()
+    if first != last:
+        tot = df.groupby("ym")["결제액"].sum()      # 전체 합계: 가린 칸의 합이 10 이상이라 역산 불가
+        if tot.get(first, 0) > 0:
+            g = (tot[last] / tot[first] - 1) * 100
+            out.append(f"전체 결제액은 {_ym(first)} 대비 {_ym(last)}에 {g:+.1f}% 변했습니다.")
+        share = df["결제액"] / df.groupby("ym")["결제액"].transform("sum") * 100
+        both = df.assign(share=share)[ok & df["ym"].isin([first, last])]
+        piv = both.pivot_table(index="구분", columns="ym", values="share")
+        if first in piv and last in piv:
+            diff = (piv[last] - piv[first]).dropna()
+            if not diff.empty:
+                up = diff.idxmax()
+                out.append(f"비중이 가장 많이 늘어난 구분은 '{up}'({diff[up]:+.1f}%p)입니다.")
+    if masked.any():
+        out.append(f"10 미만이거나 역산될 수 있는 {int(masked.sum())}개 칸은 '{MASK}'으로 가렸습니다.")
+    return out
+
+
+def _ym(ym: str) -> str:
+    return f"{ym[:4]}년 {int(ym[4:])}월"
+
+
+def build_report(con, kind: str, start: str, end: str, area: str | None = None) -> ReportResult:
+    if start > end:
+        start, end = end, start
+    df = _long(con, kind, start, end, area).reset_index(drop=True)
+    title = REPORTS[kind] + (f" — {area}" if kind == "area" else "")
+    if df.empty:
+        return ReportResult(kind, title, (start, end), df, df, ["선택한 조건에 맞는 결제가 없습니다."],
+                            all_masked=True)
+    masked_df, rep = suppress(df, ["건수"], ["결제액"], group_cols=["ym"])
+    masked = masked_df["건수"].eq(MASK)
+    applied = _applied(df, masked)
+    bullets = _bullets(kind, masked_df, applied, masked, df, start, end)
+    return ReportResult(kind, title, (start, end), masked_df, applied, bullets, rep.notes,
+                        all_masked=not rep.ok)

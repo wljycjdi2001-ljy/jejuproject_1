@@ -33,12 +33,14 @@ Python 3.12가 없으면 `brew install python@3.12` 또는 https://docs.astral.s
 ```bash
 .venv/bin/python -m pytest -q        # Windows: .venv\Scripts\python -m pytest -q
 ```
-39개가 모두 통과해야 정상입니다.
+42개가 모두 통과해야 정상입니다.
 
 ## 3. 지금까지 된 것
 | 파일 | 하는 일 | 상태 |
 | :--- | :--- | :---: |
-| `app.py` | 화면: ① 데이터 올리기 → ② 자동 요약 → 작업 종료(삭제) | ✅ 뼈대 |
+| `app.py` | 화면: ① 데이터 올리기 → ② 자동 요약 → ③ 기능 탭 → 작업 종료(삭제) | ✅ 보고서 탭까지 |
+| `src/reports.py` | 현황 보고서 4종(동네별·전통시장·동/읍/면·먹깨비): 월×구분 결제액 + 비중·전월 대비·순위, 가림 적용 | ✅ |
+| `src/documents.py` | 보고서 초안(Word), 비중·증감률 표(엑셀 — 응용집계만) | ✅ |
 | `src/seeder.py` | 명세서 형식의 시험용(가상) 데이터 + 정답이 있는 이상 패턴 | ✅ |
 | `src/data_pipeline.py` | CSV 종류 판별·합치기·중복 제거·분석용 뷰·데이터 점검 | ✅ |
 | `src/session.py` | 이용자별 작업 폴더, 종료 시 삭제 | ✅ |
@@ -46,7 +48,7 @@ Python 3.12가 없으면 `brew install python@3.12` 또는 https://docs.astral.s
 | `src/agent/sql_guard.py` | 읽기 전용 조회만 허용 | ✅ |
 
 ## 4. 다음 작업 순서
-1. **📝 현황 보고서** (`src/reports.py` + 화면 ③): 지역·업종·기간 고르기 → 표·그림 → Word 보고서(`python-docx`). 모든 결과는 `export_guard.suppress` → `export_decision`을 거친다.
+1. ~~📝 현황 보고서~~ ✅ 완료. 남은 보완: Word 안에 그래프 그림 넣기(현재는 화면에서 📷로 PNG 저장), 동네별 현황에 1-08 관광객 비중 추가.
 2. **🔎 급증 구역 확인** (`src/screening.py`): 일별 이상 확인(robust Z) + 일반 카드(1-08) 관광객 비중과 비교해 "관광 성수기 때문인지" 구분. 시험용 데이터의 정답(`labels.csv`: A1·A2·B1·B2는 잡아야 하고 C1·C2는 걸러야 함)으로 채점.
 3. **⏱️ 예산 소진 계산** (`src/budget.py`): 적립률별 비교. 검증은 **센터 실데이터로만**(2024.12 사례).
 4. **AI 에이전트** (`src/agent/`): 도구 6개를 고르는 계획·점검·작성. Gemini 키가 없거나 막히면 기본 모드로 자동 전환.
