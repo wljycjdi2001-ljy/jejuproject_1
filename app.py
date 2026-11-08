@@ -11,7 +11,7 @@ import streamlit as st
 
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
-from src import documents, reports
+from src import documents, reports, screening
 from src.export_guard import APPLIED, MASK, SIMPLE, export_decision, suppress
 from src.session import CleanupError, new_session
 
@@ -90,6 +90,7 @@ if uploaded and st.button("올린 파일로 시작", type="primary"):
         with st.spinner("파일을 확인하고 합치는 중입니다..."):
             st.session_state.pop("con", None)
             st.session_state.pop("report", None)
+            st.session_state.pop("screen", None)
             st.session_state.built = sess.build()
             st.session_state.demo = False
         if skipped:
@@ -106,6 +107,7 @@ if demo:
         with st.spinner("시험용 데이터를 불러오는 중입니다 (약 10초)..."):
             st.session_state.pop("con", None)
             st.session_state.pop("report", None)
+            st.session_state.pop("screen", None)
             st.session_state.built = build_from_files([lc], [bc], sess.db,
                                                       region_xwalk=syn / "region_crosswalk.csv",
                                                       source="synthetic")
@@ -233,6 +235,35 @@ with tab_report:
             d2.caption("✅ " + export_decision(APPLIED, "xlsx", "emd").reason)
 
 with tab_screen:
-    st.info("다음 단계에서 추가됩니다.")
+    st.write("탐나는전 결제가 **평소와 다르게 늘어난 구역**을 골라 이유와 함께 보여 줍니다. "
+             "적발이 아니라 **현장 확인이 필요한 후보**입니다.")
+    if st.button("확인이 필요한 구역 찾기", type="primary"):
+        if _f("bc_rows") == 0:
+            st.warning("카드 이용 현황(1-08) 파일이 없어 '일반 카드와 비교'는 건너뜁니다. 함께 올리면 더 정확합니다.")
+        with st.spinner("일반 카드와 비교하고, 일별로 확인하는 중입니다..."):
+            st.session_state.screen = screening.run(_con())
+    res = st.session_state.get("screen")
+    if res is not None:
+        with st.expander("어떻게 골랐나요?", expanded=False):
+            for line in res.steps:
+                st.write("• " + line)
+            st.caption("기준값은 config/detector.yaml에서 바꿀 수 있습니다.")
+        if res.candidates.empty:
+            st.success("확인이 필요한 구역이 없습니다.")
+        else:
+            st.subheader(f"확인이 필요한 구역 {len(res.candidates)}곳")
+            for i, c in enumerate(res.candidates.itertuples(), 1):
+                with st.container(border=True):
+                    st.markdown(f"**{i}. {c.읍면동} · {c.업종}** — {c.기간}  \n"
+                                f"<small>{c.구분}</small>", unsafe_allow_html=True)
+                    st.write(c.이유)
+            st.caption("⛔ 이 목록은 센터 안 화면에서만 볼 수 있습니다(세부 구역·결제 채널 정보 포함). "
+                       "반출이 필요하면 읍면동 단위 증감률·순위로 요약해 신청하세요.")
+        if not res.explained.empty:
+            with st.expander(f"늘었지만 관광 수요로 설명되는 구역 {len(res.explained)}곳"):
+                st.dataframe(res.explained, hide_index=True, use_container_width=True)
+        if st.session_state.get("demo"):
+            st.info("시험용 데이터에는 정답(일부러 심은 이상 패턴 4곳, 관광 성수기 정상 증가 2곳)이 있습니다. "
+                    "실제 성능은 센터 실데이터로만 확인할 수 있습니다.")
 with tab_budget:
     st.info("다음 단계에서 추가됩니다.")

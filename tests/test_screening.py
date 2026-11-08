@@ -1,0 +1,19 @@
+"""시험용 데이터의 정답으로 채점: 심은 이상 패턴 4곳은 찾고, 관광 성수기 2곳은 고르지 않아야 한다."""
+import duckdb
+import pandas as pd
+
+from src.config import get_paths
+from src.screening import run
+
+
+def test_finds_injected_and_skips_tourism(data_dir):
+    d, _ = data_dir
+    con = duckdb.connect(str(get_paths(d).db), read_only=True)
+    res = run(con)
+    labels = pd.read_csv(get_paths(d).synthetic / "labels.csv")
+    found = set(zip(res.candidates["읍면동"], res.candidates["업종"]))
+    for lab in labels.itertuples():
+        hit = (lab.emd, lab.biz_nm) in found
+        assert hit == (lab.kind == "anomaly"), lab.label_id
+    assert len(res.candidates) == 4                       # 엉뚱한 구역 없음
+    assert res.candidates["이유"].str.len().gt(10).all()   # 모든 후보에 이유
