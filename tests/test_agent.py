@@ -1,0 +1,113 @@
+"""에이전트: 기본 모드 실행 계획, 결과 점검 규칙, AI 모드 반복(가짜 Gemini), 숫자 대조, 외부 전송 범위."""
+import json
+from types import SimpleNamespace
+
+import duckdb
+import pytest
+
+from src.agent import llm, planner, tools, verifier
+from src.config import get_paths
+
+
+@pytest.fixture(scope="module")
+def con(data_dir):
+    return duckdb.connect(str(get_paths(data_dir[0]).db), read_only=True)
+
+
+@pytest.mark.parametrize("q, first_tool, page", [
+    ("노형동 업종별 현황 보여줘", "make_report", "report"),
+    ("확인이 필요한 구역 찾아줘", "compare_with_card", "screen"),
+    ("적립률 7%면 예산 언제 바닥나?", "budget_calc", "budget"),
+    ("전통시장 비중", "make_report", "report"),
+    ("안녕", "data_summary", "home"),
+])
+def test_basic_mode_picks_tool(con, q, first_tool, page):
+    run = planner.ask(con, q, use_ai=False)
+    assert run.mode == "기본 모드" and run.steps[0].tool == first_tool and run.page == page
+    assert run.answer
+
+
+def test_basic_mode_reads_rate_from_question(con):
+    run = planner.ask(con, "적립률 7%면 예산 언제 바닥나?", use_ai=False)
+    assert run.results["budget_calc"].args["rate_pct"] == 7.0
+
+
+def test_zero_candidates_retries_with_relaxed_criteria(con, monkeypatch):
+    strict = tools.relaxed  # 원래 함수
+    cfg = planner.load_config()
+    cfg["compare_with_card"]["robust_z_threshold"] = 99      # 아무것도 안 걸리게
+    cfg["compare_with_card"]["min_lc_ratio"] = 99
+    monkeypatch.setattr(planner, "load_config", lambda: cfg)
+    run = planner.AgentRun("q", "기본 모드")
+    planner._execute(con, run, "compare_with_card", {}, "시험", {"cfg": cfg})
+    assert any("한 단계 낮춰" in s.thought for s in run.steps)
+    assert strict is tools.relaxed
+
+
+def test_ai_view_has_no_simple_totals(con):
+    """외부 AI로 가는 요약에는 금액 합계(원·억 원)가 없어야 한다."""
+    for name, args in [("data_summary", {}), ("make_report", {"kind": "area", "area": "노형동"}),
+                       ("budget_calc", {}), ("compare_with_card", {})]:
+        view = json.dumps(tools.ai_safe(tools.run_tool(con, name, args).ai_view), ensure_ascii=False)
+        assert "억 원" not in view and "amount" not in view and "결제액\": " not in view, name
+    rb_view = tools.run_tool(con, "budget_calc", {}).ai_view
+    assert "남은 예산" not in json.dumps(rb_view, ensure_ascii=False)
+
+
+def test_verifier_flags_invented_numbers():
+    views = [{"비중%": 21.6, "전월 대비": 148.9, "날짜": "2024-12-09"}]
+    assert verifier.check("일반한식 비중 21.6%, 전월 대비 +148.9%, 2024-12-09 소진", views) == []
+    assert verifier.check("비중은 35.2%입니다", views) == [35.2]
+
+
+class FakeGemini:
+    """가짜 Gemini: 1회차에 make_report를 부르고, 2회차에 답한다."""
+    def __init__(self, answer):
+        from google.genai import types
+        self.types, self.calls, self.answer = types, 0, answer
+
+    def declarations(self, specs):
+        return []
+
+    def generate(self, contents, system, tools=None, force_text=False):
+        self.calls += 1
+        t = self.types
+        if self.calls == 1 and not force_text:
+            fc = t.FunctionCall(name="make_report", args={"kind": "area", "area": "노형동"})
+            content = t.Content(role="model", parts=[t.Part(function_call=fc)])
+            return SimpleNamespace(function_calls=[fc], text=None, candidates=[SimpleNamespace(content=content)])
+        return SimpleNamespace(function_calls=None, text=self.answer, candidates=[])
+
+
+def test_ai_loop_uses_tool_and_passes_number_check(con, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "Gemini", lambda log_path=None: FakeGemini(
+        "- 노형동은 2024년 5월 '일반한식'이 전월 대비 +148.9%로 가장 크게 변했습니다."))
+    run = planner.ask(con, "노형동 어떤 업종이 늘었어?")
+    assert run.mode == "AI 모드" and run.steps[0].tool == "make_report" and run.page == "report"
+    assert "148.9" in run.answer[0]
+    assert "모두 일치" in run.steps[-1].thought
+
+
+def test_ai_invented_number_falls_back_to_template(con, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "Gemini", lambda log_path=None: FakeGemini("- 일반한식이 777.7% 늘었습니다."))
+    run = planner.ask(con, "노형동 어떤 업종이 늘었어?")
+    assert "777.7" not in " ".join(run.answer) and "숫자 대조" in run.steps[-1].thought
+
+
+def test_ai_failure_switches_to_basic_mode(con, monkeypatch):
+    def boom(log_path=None):
+        raise llm.LLMUnavailable("AI 사용 크레딧이 없습니다")
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "Gemini", boom)
+    run = planner.ask(con, "확인이 필요한 구역 찾아줘")
+    assert run.mode == "기본 모드" and "기본 모드로 전환" in run.note and run.page == "screen"
+
+
+def test_query_tool_is_read_only(con, data_dir):
+    db = get_paths(data_dir[0]).db
+    bad = tools.run_tool(con, "query_data", {"sql": "DROP TABLE tb_local_currency"}, db_path=db)
+    assert not bad.ok
+    ok = tools.run_tool(con, "query_data", {"sql": "SELECT emd, SUM(cnt) cnt FROM vw_lc_daily GROUP BY emd"}, db_path=db)
+    assert ok.ok and set(ok.ai_view) == {"행 수", "컬럼"}          # AI에는 행 수·컬럼 이름만

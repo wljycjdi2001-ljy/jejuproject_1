@@ -41,8 +41,11 @@ class QueryResult:
 
 class SqlGuard:
     def __init__(self, data_dir: str | Path | None = None, *, db_path: str | Path | None = None,
-                 allowed: frozenset[str] = DEFAULT_ALLOWED, max_rows: int = 10_000, timeout_s: float = 10.0):
-        self.con = connect_readonly(data_dir, db_path=db_path)
+                 allowed: frozenset[str] = DEFAULT_ALLOWED, max_rows: int = 10_000, timeout_s: float = 10.0,
+                 con=None):
+        # con: 이미 열린 읽기 전용 연결을 함께 쓴다(같은 파일에 연결을 또 열면 설정 잠금과 충돌)
+        self._own = con is None
+        self.con = con if con is not None else connect_readonly(data_dir, db_path=db_path)
         self.allowed = allowed
         self.max_rows = max_rows
         self.timeout_s = timeout_s
@@ -125,4 +128,5 @@ class SqlGuard:
         return QueryResult(df.head(self.max_rows), truncated, tables)
 
     def close(self) -> None:
-        self.con.close()
+        if self._own:
+            self.con.close()

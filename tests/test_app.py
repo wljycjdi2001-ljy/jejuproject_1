@@ -48,3 +48,15 @@ def test_budget_page_runs():
     rb, cmp_df = at.session_state.budget
     assert rb.dates["보통"] is not None and len(cmp_df) >= 3
     _btn(at, "작업 종료").click().run()
+
+
+def test_question_box_runs_agent_and_opens_page():
+    at = _start()
+    at.text_input(key="question").input("확인이 필요한 구역 찾아줘")
+    next(b for b in at.button if b.label == "질문하기").click().run()
+    assert not at.exception
+    run = at.session_state.agent_run
+    assert run.mode == "기본 모드" and run.page == "screen"
+    assert at.session_state.feature == "🔎 급증 구역 확인"
+    assert len(at.session_state.screen.candidates) == 4
+    _btn(at, "작업 종료").click().run()

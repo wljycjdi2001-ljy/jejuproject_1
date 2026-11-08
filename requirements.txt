@@ -12,4 +12,4 @@ matplotlib==3.11.2      # 보고서·PNG용 그래프 그림
 # 개발·검증
 pytest==9.2.0
 
-# 선택 (AI 모드): pip install google-genai
+google-genai==3.0.0     # AI 모드(Gemini). 키가 없거나 연결이 막히면 기본 모드로 자동 전환

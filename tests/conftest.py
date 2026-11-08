@@ -1,4 +1,7 @@
+import os
 import shutil
+
+os.environ["TAMNA_AI"] = "off"   # 시험 중에는 외부 AI를 부르지 않는다
 
 import pytest
 

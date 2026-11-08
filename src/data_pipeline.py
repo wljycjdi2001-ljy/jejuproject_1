@@ -300,8 +300,11 @@ def connect_readonly(data_dir: str | Path | None = None, *, db_path: str | Path 
     if not db.exists():
         raise FileNotFoundError(f"데이터베이스가 없습니다. 먼저 데이터를 넣어 주세요: {db}")
     con = duckdb.connect(str(db), read_only=True)
-    con.execute("SET enable_external_access = false")
-    con.execute("SET lock_configuration = true")
+    try:
+        con.execute("SET enable_external_access = false")
+        con.execute("SET lock_configuration = true")
+    except duckdb.InvalidInputException:
+        pass   # 같은 프로세스에서 이미 잠근 연결이 있으면 그 설정(외부 접근 차단)을 그대로 쓴다
     return con
 
 

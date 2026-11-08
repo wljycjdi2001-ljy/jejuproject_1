@@ -17,6 +17,7 @@ import plotly.express as px
 import streamlit as st
 
 from src import budget, charts, documents, reports, screening
+from src.agent import llm, planner, tools as agent_tools
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
 from src.export_guard import APPLIED, SIMPLE, export_decision, is_masked, suppress
@@ -27,7 +28,7 @@ st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide",
 
 HOME, REPORT, SCREEN, BUDGET = "🏠 한눈에 보기", "📝 현황 보고서", "🔎 급증 구역 확인", "⏱️ 예산 소진 계산"
 PAGES = [HOME, REPORT, SCREEN, BUDGET]
-RESULT_KEYS = ("con", "report", "screen", "budget", "demo", "r_kind", "r_area", "period_value", "feature")
+RESULT_KEYS = ("con", "report", "screen", "budget", "agent_run", "pending_page", "ai_down", "b_total", "b_rate", "b_asof", "b_start", "demo", "r_kind", "r_area", "period_value", "feature")
 PALETTE = ["#1F6F8B", "#E07A5F", "#3D9970", "#F2B134", "#8E6C8A", "#4F86C6", "#B5654B", "#6B8F71"]
 GREY = "#C9CED6"
 RED = "#B91C1C"
@@ -297,14 +298,84 @@ status.markdown(_md(
 with again.popover("📂 다른 파일로 다시 시작", use_container_width=True):
     _upload_box()
 
+# 🤖 질문창 — 어느 화면에서나 같은 자리
+PAGE_KEY = {"home": HOME, "report": REPORT, "screen": SCREEN, "budget": BUDGET}
+ai_down = st.session_state.get("ai_down")         # 이번 작업에서 AI 연결이 실패했으면 다시 시도하지 않음
+ai_on = llm.available() and not ai_down
+with st.form("ask", border=True):
+    qc, bc, mc = st.columns([6, 1, 1.6], vertical_alignment="bottom")
+    question = qc.text_input("🤖 무엇이든 물어보세요", key="question",
+                             placeholder="예: 노형동 업종별 현황 · 확인이 필요한 구역 찾아줘 · 적립률 7%면 예산 언제 바닥나?")
+    asked = bc.form_submit_button("질문하기", type="primary", use_container_width=True)
+    mc.caption(("🟢 AI 모드 (Gemini)" if ai_on else
+                ("⚪ 기본 모드 (AI 연결 안 됨)" if ai_down else "⚪ 기본 모드 (외부 AI 없음)"))
+               + "\n\n숫자는 모두 이 PC에서 계산합니다")
+if asked and question.strip():
+    with st.spinner("에이전트가 실행 계획을 세우고 도구를 실행하는 중입니다..."):
+        run = planner.ask(_con(), question, db_path=sess.db, log_path=sess.dir / "ai_log.jsonl", use_ai=ai_on)
+    if ai_on and run.mode == "기본 모드":
+        st.session_state.ai_down = run.note
+    st.session_state.agent_run = run
+    for name, res in run.results.items():          # 도구 결과를 각 화면에 넘긴다
+        if res.local is None:
+            continue
+        if name == "make_report":
+            st.session_state.report = res.local
+            st.session_state.r_kind = res.args.get("kind", "market")      # 왼쪽 조건도 결과와 똑같이 맞춘다
+            if res.args.get("area"):
+                st.session_state.r_area = res.args["area"]
+            st.session_state.period_value = (res.args["start"], res.args["end"])
+        elif name in ("compare_with_card", "check_daily"):
+            st.session_state.screen = res.local
+        elif name == "budget_calc":
+            st.session_state.budget = res.local
+            st.session_state.b_total = float(res.args.get("budget_eok", 154.0))
+            st.session_state.b_rate = float(res.args.get("rate_pct", 10.0))
+            st.session_state.b_asof = date.fromisoformat(res.args["as_of"])
+            st.session_state.b_start = date(st.session_state.b_asof.year, 1, 1)
+    st.session_state.pending_page = PAGE_KEY.get(run.page, HOME)
+    st.rerun()
+
+if "pending_page" in st.session_state:             # 메뉴 위젯을 만들기 전에 화면을 바꾼다
+    st.session_state.feature = st.session_state.pop("pending_page")
 st.session_state.setdefault("feature", HOME)
 page = st.segmented_control("메뉴", PAGES, key="feature", label_visibility="collapsed") or HOME
-st.write("")
+
+
+def _agent_panel(this_page: str):
+    run = st.session_state.get("agent_run")
+    if run is None or PAGE_KEY.get(run.page, HOME) != this_page:
+        return
+    with st.container(border=True):
+        h1, h2 = st.columns([5, 1.4])
+        h1.markdown(_md(f"**🤖 에이전트 답변** — “{run.question}”"))
+        h2.caption(f"{run.mode}" + (f" · AI 호출 {run.ai_calls}회" if run.ai_calls else ""))
+        if run.note:
+            st.caption("ℹ️ " + run.note)
+        same_as_page = run.mode == "기본 모드" and run.page in ("report", "budget")
+        if same_as_page:
+            st.markdown("아래에 결과를 만들었습니다. 왼쪽 조건을 바꿔 다시 계산할 수도 있습니다.")
+        else:
+            st.markdown(_md("\n".join(f"- {a.lstrip('-• ').strip()}" for a in run.answer)))
+        if "query_data" in run.results and run.results["query_data"].ok:
+            st.dataframe(run.results["query_data"].local, hide_index=True, use_container_width=True, height=240)
+            st.caption("🔒 조회 결과는 화면 확인용입니다(반출·AI 전송 안 함).")
+        with st.expander(f"실행 과정 보기 ({len(run.steps)}단계)"):
+            for i, s_ in enumerate(run.steps, 1):
+                tool = agent_tools.SPECS.get(s_.tool, {}).get("title", "") if s_.tool else ""
+                args = ", ".join(f"{k}={v}" for k, v in s_.args.items() if v not in (None, ""))
+                line = f"**{i}.** {s_.thought}"
+                if tool:
+                    line += f"  \n　→ 도구 **{tool}**" + (f" ({args})" if args else "") + f"  \n　→ 결과: {s_.result}"
+                st.markdown(_md(line))
+            st.caption("외부 AI에는 질문, 컬럼 설명, 비율·증감률·순위·날짜만 보냅니다. 합계·원본은 보내지 않습니다.")
+
 
 
 # ---------------------------------------------------------------------------
 # 🏠 한눈에 보기
 def page_home():
+    _agent_panel(HOME)
     monthly = _q("SELECT ym, SUM(amount) AS amount, SUM(cnt) AS cnt FROM vw_lc_daily GROUP BY ym ORDER BY ym")
     top = _q("""SELECT emd AS 읍면동, SUM(amount) AS amount, SUM(cnt) AS cnt
                 FROM vw_lc_daily GROUP BY emd ORDER BY amount DESC LIMIT 8""")
@@ -373,6 +444,7 @@ def page_home():
 # ---------------------------------------------------------------------------
 # 📝 현황 보고서
 def page_report():
+    _agent_panel(REPORT)
     ms = reports.months(_con())
     side, main = st.columns([1, 3.2], gap="large")
     with side:
@@ -462,6 +534,7 @@ def page_report():
 # ---------------------------------------------------------------------------
 # 🔎 급증 구역 확인
 def page_screen():
+    _agent_panel(SCREEN)
     side, main = st.columns([1, 3.2], gap="large")
     with side:
         with st.container(border=True):
@@ -522,6 +595,7 @@ def page_screen():
 # ---------------------------------------------------------------------------
 # ⏱️ 예산 소진 계산
 def page_budget():
+    _agent_panel(BUDGET)
     days = budget.daily_totals(_con())
     d_min, d_max = days.index[0].date(), days.index[-1].date()
     # 기본값: 2024년 상반기 말 → 하반기 소진일을 예측해 실제(2024.12.12 적립 중단)와 비교할 수 있다
@@ -530,12 +604,18 @@ def page_budget():
     with side:
         with st.container(border=True):
             st.markdown("**조건**")
-            total = st.number_input("총 적립 예산 (억 원)", min_value=1.0, value=154.0, step=1.0,
+            st.session_state.setdefault("b_total", 154.0)
+            st.session_state.setdefault("b_rate", 10.0)
+            if not (d_min <= st.session_state.get("b_asof", default_as_of) <= d_max):
+                st.session_state.b_asof = default_as_of
+            st.session_state.setdefault("b_asof", default_as_of)
+            st.session_state.setdefault("b_start", date(st.session_state.b_asof.year, 1, 1))
+            total = st.number_input("총 적립 예산 (억 원)", min_value=1.0, step=1.0, key="b_total",
                                     help="2024년 보도 기준 연간 154억 원")
-            rate = st.number_input("적립률 (%)", min_value=1.0, max_value=30.0, value=10.0, step=1.0)
-            as_of = st.date_input("기준일", value=default_as_of, min_value=d_min, max_value=d_max,
+            rate = st.number_input("적립률 (%)", min_value=1.0, max_value=30.0, step=1.0, key="b_rate")
+            as_of = st.date_input("기준일", min_value=d_min, max_value=d_max, key="b_asof",
                                   help="이 날까지의 데이터만 써서 계산합니다")
-            start = st.date_input("적립 시작일", value=date(as_of.year, 1, 1),
+            start = st.date_input("적립 시작일", key="b_start",
                                   help="이 날부터 기준일까지 쓴 예산을 데이터에서 계산합니다")
             manual = st.checkbox("남은 예산을 직접 입력", value=False)
             manual_val = st.number_input("기준일의 남은 예산 (억 원)", min_value=0.0, value=10.0, step=1.0,

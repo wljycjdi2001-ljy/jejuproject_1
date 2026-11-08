@@ -1,0 +1,212 @@
+"""에이전트 도구 6종.
+
+모든 도구는 ToolResult를 돌려준다.
+  local  : 화면에 그릴 결과 객체(센터 안에서만 쓰임)
+  ai_view: 외부 AI(Gemini)로 보내도 되는 요약 — 비율·증감률·순위·날짜·개수와 이름만.
+           합계·평균 같은 단순집계와 원본 행은 넣지 않는다(반출 정책 + 대회 공식 안내).
+  summary: 실행 과정 보기에 남길 한 줄
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+import pandas as pd
+
+from .. import budget, reports, screening
+from ..export_guard import is_masked, suppress
+from .sql_guard import QueryRejected, QueryTimeout, SqlGuard
+
+
+@dataclass
+class ToolResult:
+    name: str
+    args: dict
+    ok: bool
+    summary: str
+    ai_view: dict = field(default_factory=dict)
+    local: Any = None
+
+
+# 도구 설명 (AI 모드의 함수 선언과 화면 표시에 같이 쓴다)
+SPECS = {
+    "data_summary": {
+        "title": "① 데이터 요약",
+        "description": "올린 데이터의 기간, 개월 수, 결제액 상위 읍면동 순위, 일반 카드와 비교 가능한 업종 비중을 알려 준다.",
+        "params": {},
+    },
+    "query_data": {
+        "title": "② 데이터 조회",
+        "description": ("다른 도구로 답할 수 없을 때만, 허용된 표를 읽기 전용 SQL(SELECT 한 문장)로 조회한다. "
+                        "결과는 이용자 화면에만 표시되고 AI에는 행 수와 컬럼 이름만 돌아온다. "
+                        "표: vw_lc_daily(d, ym, zip_code, card_nm, biz_nm, emd, mrkt_nm, amount, cnt), "
+                        "vw_bc_monthly_area(ym, city, bjd, biz_cd, biz_nm, amount, cnt, tourist_share)."),
+        "params": {"sql": ("string", "SELECT 문 한 개")},
+    },
+    "make_report": {
+        "title": "③ 현황 집계",
+        "description": ("현황 보고서를 만든다. kind: area(한 읍면동의 업종별), market(전통시장), "
+                        "urban_rural(동·읍·면), delivery(공공배달앱 먹깨비). 기간은 YYYYMM."),
+        "params": {"kind": ("string", "area|market|urban_rural|delivery"),
+                   "area": ("string", "kind가 area일 때 읍면동 이름"),
+                   "start": ("string", "시작 월 YYYYMM (없으면 최근 12개월)"),
+                   "end": ("string", "끝 월 YYYYMM")},
+    },
+    "compare_with_card": {
+        "title": "④ 일반 카드와 비교",
+        "description": "탐나는전만 유독 늘어난 구역(월·읍면동·업종)을 찾는다. 관광객 소비로 설명되는 곳은 따로 분류한다.",
+        "params": {},
+    },
+    "check_daily": {
+        "title": "⑤ 일별 이상 확인",
+        "description": "일반 카드에 없는 업종(귀금속점 등)에서 하루 결제액·건당 단가가 평소와 다른 날이 3일 이상인 곳을 찾는다.",
+        "params": {},
+    },
+    "budget_calc": {
+        "title": "⑥ 예산 소진 계산",
+        "description": ("적립 예산 소진 예상일(빠름·보통·느림)과 적립률별 비교를 계산한다. "
+                        "budget_eok: 총 예산(억 원), rate_pct: 적립률(%), as_of: 기준일 YYYY-MM-DD."),
+        "params": {"budget_eok": ("number", "총 적립 예산(억 원), 기본 154"),
+                   "rate_pct": ("number", "적립률(%), 기본 10"),
+                   "as_of": ("string", "기준일 YYYY-MM-DD (없으면 자동)")},
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+def data_summary(con, **_) -> ToolResult:
+    dq = dict(con.execute("SELECT metric, value FROM vw_data_quality").fetchall())
+    top = con.execute("""SELECT emd, SUM(amount) a, SUM(cnt) c FROM vw_lc_daily GROUP BY emd
+                         ORDER BY a DESC LIMIT 5""").df()
+    tot = con.execute("SELECT SUM(amount) FROM vw_lc_daily").fetchone()[0] or 1
+    top["share"] = (top["a"] / tot * 100).round(1)
+    bc_months = con.execute("SELECT count(DISTINCT ym) FROM vw_bc_monthly_area").fetchone()[0]
+    view = {
+        "탐나는전 기간": f"{dq.get('lc_date_min')} ~ {dq.get('lc_date_max')}",
+        "탐나는전 개월 수": int(float(dq.get("lc_months") or 0)),
+        "카드 데이터 개월 수": int(bc_months),
+        "결제액 상위 읍면동(순위·비중%)": [{"순위": i + 1, "읍면동": r.emd, "비중%": float(r.share)}
+                                  for i, r in enumerate(top.itertuples())],
+        "일반 카드와 비교 가능한 업종 비중%": round((1 - float(dq.get("biz_noncomparable_share") or 0)) * 100, 1),
+    }
+    return ToolResult("data_summary", {}, True,
+                      f"탐나는전 {view['탐나는전 개월 수']}개월, 카드 {bc_months}개월, 1위 {top['emd'].iloc[0] if len(top) else '-'}",
+                      view, view)
+
+
+def query_data(con, sql: str = "", **_) -> ToolResult:
+    guard = SqlGuard(con=con)
+    try:
+        qr = guard.run(sql)
+    except (QueryRejected, QueryTimeout) as e:
+        return ToolResult("query_data", {"sql": sql}, False, f"조회 거부: {e}", {"오류": str(e)})
+    except Exception as e:  # noqa: BLE001 — SQL 문법 오류 등은 AI에게 돌려줘 1회 고치게 한다
+        return ToolResult("query_data", {"sql": sql}, False, f"조회 오류: {str(e)[:120]}", {"오류": str(e)[:300]})
+    df = qr.df
+    cnt_cols = [c for c in df.columns if c.lower() in ("cnt", "use_cnt", "건수")]
+    shown = suppress(df, cnt_cols)[0] if cnt_cols else df
+    return ToolResult("query_data", {"sql": sql}, True, f"{len(df)}행 조회 (화면에만 표시)",
+                      {"행 수": len(df), "컬럼": list(df.columns)}, shown)
+
+
+def make_report(con, kind: str = "market", area: str | None = None, start: str | None = None,
+                end: str | None = None, **_) -> ToolResult:
+    ms = reports.months(con)
+    if kind not in reports.REPORTS:
+        kind = "market"
+    if kind == "area" and (not area or area not in reports.areas(con)):
+        return ToolResult("make_report", {"kind": kind, "area": area}, False,
+                          f"읍면동 '{area}'을(를) 데이터에서 찾지 못했습니다.",
+                          {"오류": "읍면동 이름을 찾지 못함", "가능한 예": reports.areas(con)[:10]})
+    end = end if end in ms else ms[-1]
+    start = start if start in ms else ms[max(0, ms.index(end) - 11)]
+    r = reports.build_report(con, kind, start, end, area)
+    masked_share = float(is_masked(r.simple["건수"]).mean()) if len(r.simple) else 0.0
+    view = {"보고서": r.title, "기간": f"{start}~{end}", "요약": r.bullets,
+            "기간 전체 비중%": (r.period_share[~is_masked(r.period_share["비중(%)"])]
+                           .head(8).to_dict("records") if r.period_share is not None else []),
+            "가린 칸 비율": round(masked_share, 2)}
+    return ToolResult("make_report", {"kind": kind, "area": area, "start": start, "end": end}, not r.all_masked,
+                      f"{r.title} {start}~{end}, 가린 칸 {masked_share:.0%}", view, r)
+
+
+def _screen(con, cfg=None) -> screening.ScreeningResult:
+    return screening.run(con, cfg)
+
+
+def _screen_view(res: screening.ScreeningResult, kind: str) -> dict:
+    c = res.candidates[res.candidates["구분"] == kind]
+    return {"후보 수": len(c),
+            "후보": [{"읍면동": r.읍면동, "업종": r.업종, "기간": r.기간, "이유": r.이유} for r in c.head(10).itertuples()],
+            "판단 불가": res.skipped,
+            "관광 수요로 설명된 구역 수": len(res.explained)}
+
+
+def compare_with_card(con, cfg=None, **_) -> ToolResult:
+    res = _screen(con, cfg)
+    view = _screen_view(res, "일반 카드와 비교")
+    return ToolResult("compare_with_card", {}, True, f"후보 {view['후보 수']}곳", view, res)
+
+
+def check_daily(con, cfg=None, **_) -> ToolResult:
+    res = _screen(con, cfg)
+    view = _screen_view(res, "일별 이상")
+    return ToolResult("check_daily", {}, True, f"후보 {view['후보 수']}곳", view, res)
+
+
+def budget_calc(con, budget_eok: float = 154.0, rate_pct: float = 10.0, as_of: str | None = None, **_) -> ToolResult:
+    days = budget.daily_totals(con)
+    d_min, d_max = days.index[0].date(), days.index[-1].date()
+    try:
+        a = date.fromisoformat(as_of) if as_of else None
+    except ValueError:
+        a = None
+    if a is None or not (d_min <= a <= d_max):
+        a = date(2024, 6, 30) if d_min <= date(2024, 6, 30) <= d_max else d_max
+    rate = float(rate_pct) / 100
+    try:
+        rb = budget.calculate(con, float(budget_eok) * 1e8, rate, a, date(a.year, 1, 1))
+    except ValueError as e:
+        return ToolResult("budget_calc", {"as_of": str(a)}, False, str(e), {"오류": str(e)})
+    cmp_df = budget.compare_rates(con, float(budget_eok) * 1e8, sorted({rate, 0.05, 0.07, 0.10}), a, date(a.year, 1, 1))
+    view = {"기준일": str(a), "적립률%": rate_pct,
+            "소진 예상일": {k: (v.isoformat() if v else None) for k, v in rb.dates.items()},
+            "작년 대비 결제 증감 배수": round(rb.growth["보통"], 3),
+            "실제 소진일(데이터)": rb.actual_date.isoformat() if rb.actual_date else None,
+            "적립률별 소진 예상일": cmp_df[["적립률", "소진 예상일", "남은 일수"]].to_dict("records")}
+    return ToolResult("budget_calc", {"budget_eok": budget_eok, "rate_pct": rate_pct, "as_of": str(a)}, True,
+                      f"{a} 기준 소진 예상 {budget.fmt_date(rb.dates.get('보통'))}", view, (rb, cmp_df))
+
+
+FUNCS = {"data_summary": data_summary, "query_data": query_data, "make_report": make_report,
+         "compare_with_card": compare_with_card, "check_daily": check_daily, "budget_calc": budget_calc}
+
+
+def run_tool(con, name: str, args: dict | None = None, **ctx) -> ToolResult:
+    if name not in FUNCS:
+        return ToolResult(name, args or {}, False, f"알 수 없는 도구: {name}", {"오류": "알 수 없는 도구"})
+    clean = {k: v for k, v in (args or {}).items() if k in SPECS[name]["params"]}
+    return FUNCS[name](con, **clean, **ctx)
+
+
+def relaxed(cfg: dict) -> dict:
+    """확인 대상이 0건일 때 한 단계 낮춘 기준."""
+    c = copy.deepcopy(cfg)
+    c["compare_with_card"]["robust_z_threshold"] = float(c["compare_with_card"]["robust_z_threshold"]) - 0.5
+    c["compare_with_card"]["min_lc_ratio"] = max(1.2, float(c["compare_with_card"].get("min_lc_ratio", 1.5)) - 0.2)
+    c["check_daily"]["spike_ratio"] = float(c["check_daily"]["spike_ratio"]) - 1.0
+    c["check_daily"]["unit_price_ratio"] = float(c["check_daily"].get("unit_price_ratio", 2.5)) - 0.5
+    return c
+
+
+def ai_safe(view: Any) -> Any:
+    """AI로 보내기 전 마지막 확인: 표(DataFrame)는 보내지 않고 100개까지만."""
+    if isinstance(view, pd.DataFrame):
+        return {"행 수": len(view)}
+    if isinstance(view, dict):
+        return {k: ai_safe(v) for k, v in view.items()}
+    if isinstance(view, list):
+        return [ai_safe(v) for v in view[:100]]
+    return view
