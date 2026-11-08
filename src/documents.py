@@ -11,7 +11,9 @@ from datetime import date
 
 import pandas as pd
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Cm, Pt
+
+from . import charts
 
 from .reports import ReportResult
 
@@ -57,17 +59,22 @@ def report_docx(r: ReportResult) -> bytes:
     for b in r.bullets:
         doc.add_paragraph(b, style="List Bullet")
 
-    doc.add_heading("2. 월별 비중·증감률", level=2)
+    doc.add_heading("2. 그래프", level=2)
+    for png in (charts.monthly_png(r), charts.share_png(r)):
+        if png:
+            doc.add_picture(io.BytesIO(png), width=Cm(15.5))
+
+    doc.add_heading("3. 월별 비중·증감률", level=2)
     a = r.applied.copy()
     a["ym"] = a["ym"].map(_ym)
     _table(doc, a.rename(columns={"ym": "월"}))
 
-    doc.add_heading("3. 월별 결제액(원)·건수", level=2)
+    doc.add_heading("4. 월별 결제액(원)·건수", level=2)
     s = r.simple.copy()
     s["ym"] = s["ym"].map(_ym)
     _table(doc, s.rename(columns={"ym": "월"}))
 
-    doc.add_heading("4. 참고", level=2)
+    doc.add_heading("5. 참고", level=2)
     for n in [SOURCE + f", {_ym(start)}~{_ym(end)}",
               "10 미만인 칸은 '10 미만', 합계로 역산될 수 있어 함께 가린 칸은 '비공개'로 표시했습니다.",
               *r.notes]:

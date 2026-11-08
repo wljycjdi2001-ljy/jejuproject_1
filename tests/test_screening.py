@@ -27,3 +27,13 @@ def test_too_little_data_is_reported_as_undecidable():
     con.execute("CREATE VIEW vw_bc_monthly_area AS SELECT '202401' ym WHERE false")
     res = run(con)
     assert res.candidates.empty and len(res.skipped) == 2
+
+
+def test_every_candidate_has_daily_chart_data(data_dir):
+    from src.screening import daily_series
+    d, _ = data_dir
+    con = duckdb.connect(str(get_paths(d).db), read_only=True)
+    res = run(con)
+    for c in res.candidates.itertuples():
+        ds = daily_series(con, c.q_emds, c.q_bizs, c.q_start, c.q_end, c.q_zip)
+        assert len(ds) > 30 and ds["in_period"].any(), c.읍면동

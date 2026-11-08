@@ -70,3 +70,11 @@ def test_rank_counts_only_visible_cells():
     r = build_report(_con(rows), "urban_rural", "202401", "202401")
     ranks = [v for v in r.applied["순위"] if not isinstance(v, str)]
     assert sorted(ranks) == list(range(1, len(ranks) + 1))   # 빠진 순위 없음
+
+
+def test_word_report_contains_charts(data_dir):
+    con = _db(data_dir)
+    r = build_report(con, "area", "202401", "202412", area="노형동")
+    doc = Document(io.BytesIO(report_docx(r)))
+    assert len(doc.inline_shapes) == 2          # 월별 결제액 + 구분별 비중
+    assert r.highlight and r.highlight[1] == "일반한식"

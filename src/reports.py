@@ -40,6 +40,8 @@ class ReportResult:
     bullets: list[str]
     notes: list[str] = field(default_factory=list)
     all_masked: bool = False
+    period_share: pd.DataFrame | None = None   # 구분, 비중(%) — 기간 전체 비중(응용집계, 가림 적용)
+    highlight: tuple[str, str, float] | None = None   # 가장 크게 변한 (월, 구분, 전월 대비 %)
 
 
 def _sql_str(v: str) -> str:
@@ -126,13 +128,9 @@ def _bullets(kind: str, simple: pd.DataFrame, applied: pd.DataFrame, masked: pd.
         share = applied.loc[top.name, "비중(%)"]
         label = "기타를 뺀 결제액 1위" if df["구분"].isin(RESIDUAL).any() else "결제액 1위"
         out.append(f"{_ym(last)} {label}는 '{top['구분']}'이며 비중은 {share}%입니다.")
-    num = applied[~masked & ~df["구분"].isin(RESIDUAL)].copy()
-    num = num[num["전월 대비(%)"].map(lambda v: isinstance(v, (int, float)))]
-    if not num.empty:
-        big = num.loc[num["전월 대비(%)"].astype(float).abs().idxmax()]
-        g = float(big["전월 대비(%)"])
-        if abs(g) >= 20:
-            out.append(f"가장 크게 변한 곳은 {_ym(big['ym'])} '{big['구분']}'으로, 전월 대비 {g:+.1f}%입니다.")
+    hl = _highlight(df, applied, masked)
+    if hl:
+        out.append(f"가장 크게 변한 곳은 {_ym(hl[0])} '{hl[1]}'으로, 전월 대비 {hl[2]:+.1f}%입니다.")
     first = df["ym"].min()
     if first != last:
         tot = df.groupby("ym")["결제액"].sum()      # 전체 합계: 가린 칸의 합이 10 이상이라 역산 불가
@@ -152,6 +150,26 @@ def _bullets(kind: str, simple: pd.DataFrame, applied: pd.DataFrame, masked: pd.
     return out
 
 
+def _highlight(df, applied, masked) -> tuple[str, str, float] | None:
+    """가리지 않은 칸 중 전월 대비 변화가 가장 큰 곳 (±20% 이상일 때만)."""
+    num = applied[~masked & ~df["구분"].isin(RESIDUAL)].copy()
+    num = num[num["전월 대비(%)"].map(lambda v: isinstance(v, (int, float)))]
+    if num.empty:
+        return None
+    big = num.loc[num["전월 대비(%)"].astype(float).abs().idxmax()]
+    g = float(big["전월 대비(%)"])
+    return (big["ym"], big["구분"], g) if abs(g) >= 20 else None
+
+
+def _period_share(df: pd.DataFrame) -> pd.DataFrame:
+    p = df.groupby("구분", as_index=False)[["결제액", "건수"]].sum()
+    pm, _ = suppress(p, ["건수"], ["결제액"])
+    hidden = is_masked(pm["건수"])
+    p["비중(%)"] = (p["결제액"] / p["결제액"].sum() * 100).round(1).astype(object)
+    p.loc[hidden, "비중(%)"] = MASK_SECONDARY
+    return p[["구분", "비중(%)"]].sort_values("구분", key=lambda c: p.loc[c.index, "결제액"], ascending=False)
+
+
 def _ym(ym: str) -> str:
     return f"{ym[:4]}년 {int(ym[4:])}월"
 
@@ -169,4 +187,5 @@ def build_report(con, kind: str, start: str, end: str, area: str | None = None) 
     applied = _applied(df, masked, start, end)
     bullets = _bullets(kind, masked_df, applied, masked, df, start, end)
     return ReportResult(kind, title, (start, end), masked_df, applied, bullets, rep.notes,
-                        all_masked=not rep.ok)
+                        all_masked=not rep.ok, period_share=_period_share(df),
+                        highlight=_highlight(df, applied, masked))

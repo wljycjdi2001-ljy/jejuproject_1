@@ -7,6 +7,7 @@ plotly==7.1.0
 pyyaml==6.0.3
 openpyxl==3.1.5
 python-docx==1.2.0
+matplotlib==3.11.2      # 보고서·PNG용 그래프 그림
 
 # 개발·검증
 pytest==9.2.0

@@ -11,7 +11,7 @@ import streamlit as st
 
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
-from src import documents, reports, screening
+from src import charts, documents, reports, screening
 from src.export_guard import APPLIED, SIMPLE, export_decision, is_masked, suppress
 from src.session import CleanupError, new_session, purge_all
 
@@ -305,19 +305,40 @@ if feature == FEATURES[0]:
             shown["월"] = shown["ym"].str[:4] + "." + shown["ym"].str[4:]
             shown["결제액"] = shown["결제액"].astype(float) / 1e8
             cmap = _colors(r.simple["구분"].unique())
-            g1, g2 = st.columns(2)
+            g1, g2 = st.columns([3, 2])
             with g1:
                 fig = px.bar(shown, x="월", y="결제액", color="구분", title="월별 결제액 (억 원)",
                              color_discrete_map=cmap)
-                st.plotly_chart(_style(fig), use_container_width=True)
+                fig = _style(fig, 380)          # 축을 '범주'로 먼저 고정한 뒤 표시를 붙인다
+                if r.highlight:
+                    hm = f"{r.highlight[0][:4]}.{r.highlight[0][4:]}"
+                    top_y = shown.groupby("월")["결제액"].sum().get(hm)
+                    cats = list(dict.fromkeys(shown["월"]))
+                    if top_y is not None and hm in cats:
+                        # '2024.05' 같은 글자는 숫자로 읽혀 축이 망가지므로 몇 번째 막대인지로 지정
+                        fig.add_annotation(x=cats.index(hm), y=top_y, xref="x", yref="y", showarrow=True, arrowhead=0, ay=-30,
+                                           text=f"{r.highlight[1]} 전월 대비 {r.highlight[2]:+.0f}%",
+                                           font=dict(color="#B91C1C"))
+                st.plotly_chart(fig, use_container_width=True)
+                png = charts.monthly_png(r)
+                if png:
+                    st.download_button("🖼️ 이 그래프 그림 받기 (PNG)", png, file_name=f"월별결제액_{r.kind}_{p0}_{p1}.png",
+                                       mime="image/png", key="png_monthly")
             with g2:
-                ap = r.applied[~is_masked(r.applied["비중(%)"])].copy()
-                ap = ap[~ap["구분"].isin(reports.RESIDUAL)]
-                ap["월"] = ap["ym"].str[:4] + "." + ap["ym"].str[4:]
-                ap["비중(%)"] = ap["비중(%)"].astype(float)
-                fig2 = px.line(ap, x="월", y="비중(%)", color="구분", markers=True,
-                               title="월별 비중 (%, '기타' 제외)", color_discrete_map=cmap)
-                st.plotly_chart(_style(fig2), use_container_width=True)
+                ps = r.period_share[~is_masked(r.period_share["비중(%)"])].copy()
+                ps["비중(%)"] = ps["비중(%)"].astype(float)
+                fig2 = px.bar(ps, x="비중(%)", y="구분", orientation="h", text="비중(%)",
+                              color="구분", color_discrete_map=cmap, title="구분별 결제 비중 (기간 전체, %)")
+                fig2.update_traces(texttemplate="%{text:.1f}%", textposition="outside", cliponaxis=False)
+                fig2.update_layout(showlegend=False)
+                fig2 = _style(fig2, 380)
+                fig2.update_xaxes(type="linear", visible=False)
+                fig2.update_yaxes(title_text="", type="category", categoryorder="total ascending")
+                st.plotly_chart(fig2, use_container_width=True)
+                png2 = charts.share_png(r)
+                if png2:
+                    st.download_button("🖼️ 이 그래프 그림 받기 (PNG)", png2, file_name=f"구분별비중_{r.kind}_{p0}_{p1}.png",
+                                       mime="image/png", key="png_share")
             with st.expander("비중·증감률 표 보기"):
                 st.dataframe(r.applied.rename(columns={"ym": "월"}), hide_index=True, use_container_width=True)
             d1, d2, d3 = st.columns([1, 1, 1.4], vertical_alignment="center")
@@ -327,8 +348,8 @@ if feature == FEATURES[0]:
                                file_name=f"비중증감률_{r.kind}_{p0}_{p1}.xlsx", use_container_width=True)
             ok = all(export_decision(k, f, "emd").allowed
                      for k, f in [(SIMPLE, "report"), (APPLIED, "xlsx"), (SIMPLE, "png")])
-            d3.caption(("✅ 모두 반출 신청 가능한 형태입니다. " if ok else "⛔ 반출 기준을 확인하세요. ")
-                       + "그래프는 오른쪽 위 📷 버튼으로 PNG 저장.")
+            d3.caption(("✅ Word(그래프 포함)·엑셀·그래프 그림 모두 반출 신청 가능한 형태입니다." if ok
+                        else "⛔ 반출 기준을 확인하세요."))
 
 elif feature == FEATURES[1]:
     a, go = st.columns([5, 1.2], vertical_alignment="center")
@@ -354,6 +375,18 @@ elif feature == FEATURES[1]:
                                 f"<span style='color:#6B7280;font-size:0.85rem'>{c.기간} · {c.구분}</span>",
                                 unsafe_allow_html=True)
                     st.write(c.이유)
+                    ds = screening.daily_series(_con(), c.q_emds, c.q_bizs, c.q_start, c.q_end, c.q_zip)
+                    if not ds.empty:
+                        ds["만원"] = ds["amount"] / 1e4
+                        ds["구간"] = ds["in_period"].map({True: "해당 기간", False: "평소"})
+                        figd = px.bar(ds, x="d", y="만원", color="구간",
+                                      color_discrete_map={"해당 기간": "#B91C1C", "평소": GREY})
+                        figd.update_layout(height=170, margin=dict(l=0, r=0, t=6, b=0), bargap=0.1,
+                                           legend=dict(orientation="h", y=1.15, x=0, title_text=""),
+                                           plot_bgcolor="white", xaxis_title="", yaxis_title="일 결제액(만 원)")
+                        figd.update_yaxes(gridcolor="#EEF1F4")
+                        st.plotly_chart(figd, use_container_width=True, key=f"daily_{i}",
+                                        config={"displayModeBar": False})
             st.caption("⛔ 세부 구역·결제 채널이 들어 있어 센터 안 화면에서만 볼 수 있습니다. "
                        "반출이 필요하면 읍면동 단위 증감률·순위로 요약해 신청하세요.")
         with st.expander("어떻게 골랐나요?"):

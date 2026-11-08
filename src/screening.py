@@ -109,6 +109,22 @@ def channel_shift(con, emds: list[str], bizs: list[str], start, end, days: int =
     return str(top["card_nm"]), float(top["pp"])
 
 
+def daily_series(con, emds: list[str], bizs: list[str], start, end, zip_code: str | None = None,
+                 pad_days: int = 42) -> pd.DataFrame:
+    """후보 구역의 일별 결제액(앞뒤 pad_days일 포함). 화면 확인용(센터 밖 반출 불가)."""
+    zip_code = zip_code if isinstance(zip_code, str) and zip_code else None   # 표에서 None은 NaN이 됨
+    where = (f"emd IN ({', '.join('?' * len(emds))}) AND biz_nm IN ({', '.join('?' * len(bizs))})"
+             + (" AND zip_code = ?" if zip_code else ""))
+    params = [*emds, *bizs] + ([zip_code] if zip_code else [])
+    return con.execute(f"""
+        SELECT d, SUM(amount) AS amount,
+               d BETWEEN ?::DATE AND ?::DATE AS in_period
+        FROM vw_lc_daily
+        WHERE {where} AND d BETWEEN ?::DATE - {pad_days} AND ?::DATE + {pad_days // 2}
+        GROUP BY d ORDER BY d
+    """, [start, end, *params, start, end]).df()
+
+
 def _month_range(ym: str) -> tuple[str, str]:
     s = pd.Timestamp(f"{ym[:4]}-{ym[4:]}-01")
     return s.strftime("%Y-%m-%d"), (s + pd.offsets.MonthEnd(0)).strftime("%Y-%m-%d")
@@ -150,7 +166,8 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
             reason += f", {card} 결제 비중 {pp:+.0f}%p"
         biz_label = ", ".join(bizs) if bizs else r.biz_nm   # 이용자에게 익숙한 탐나는전 업종명
         rows.append({"구분": "일반 카드와 비교", "읍면동": r.bjd, "업종": biz_label,
-                     "기간": f"{r.ym[:4]}.{r.ym[4:]}", "이유": reason, "점수": round(float(r.rz), 1)})
+                     "기간": f"{r.ym[:4]}.{r.ym[4:]}", "이유": reason, "점수": round(float(r.rz), 1),
+                     "q_emds": emds, "q_bizs": bizs, "q_zip": None, "q_start": s, "q_end": e})
 
     if n_days < k_d + 3:
         skipped.append(f"'일별 이상 확인'에는 {k_d + 3}일 이상의 탐나는전 데이터가 필요합니다(지금 {n_days}일).")
@@ -170,9 +187,12 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
         parts.append(f"이상한 날 {r.n_days}일 · 일반 카드 비교 불가 업종")
         rows.append({"구분": "일별 이상", "읍면동": r.emd, "업종": r.biz_nm,
                      "기간": f"{pd.Timestamp(r.start):%Y.%m.%d}~{pd.Timestamp(r.end):%m.%d}",
-                     "이유": ", ".join(parts), "점수": float(r.n_days)})
+                     "이유": ", ".join(parts), "점수": float(r.n_days),
+                     "q_emds": [r.emd], "q_bizs": [r.biz_nm], "q_zip": r.zip_code,
+                     "q_start": str(pd.Timestamp(r.start).date()), "q_end": str(pd.Timestamp(r.end).date())})
 
-    cand = pd.DataFrame(rows, columns=["구분", "읍면동", "업종", "기간", "이유", "점수"])
+    cand = pd.DataFrame(rows, columns=["구분", "읍면동", "업종", "기간", "이유", "점수",
+                                       "q_emds", "q_bizs", "q_zip", "q_start", "q_end"])
     limit = int(cfg["checker"]["max_candidates"])
     if len(cand) > limit:   # 점수 척도가 종류마다 달라 종류별로 상위 절반씩 남긴다
         steps.append(f"후보가 {len(cand)}곳이라 종류별 점수 상위 {limit}곳만 보여 줍니다.")
