@@ -96,5 +96,44 @@ def suppress(df: pd.DataFrame, count_cols: list[str], value_cols: list[str] | No
 
 
 def is_exportable(df: pd.DataFrame, count_cols: list[str], threshold: int = THRESHOLD) -> bool:
-    """가리지 않은 그대로 반출 기준을 충족하는지."""
+    """가리지 않은 그대로 10 미만 칸이 없는지."""
     return not any(_small(df[c], threshold).any() for c in count_cols)
+
+
+# ---------------------------------------------------------------------------
+# 반출 형식 규칙 — 「제주빅데이터센터 데이터 반출 정책」(2026.09.01 개정), 비씨카드·탐나는전 제공 데이터
+#  - 단순집계(합계·평균·최소·최대·중앙값): 텍스트(csv·txt)·스프레드시트(엑셀) 반출 불가.
+#    그림(차트·지도)·분석결과보고서로는 10 미만 수치가 없을 때 반출 가능.
+#  - 응용집계(차이·증감률·비율·순위·범주·지수 등): 블록보다 큰 단위면 수치 포함 반출 가능.
+#  - 우편번호 같은 블록 단위 결과는 센터 안 화면에서만 본다.
+SIMPLE, APPLIED = "simple", "applied"
+FORMATS = ("screen", "png", "report", "csv", "xlsx", "ai")
+BLOCK_UNITS = {"zip_code"}
+
+
+@dataclass(frozen=True)
+class FormatDecision:
+    allowed: bool
+    reason: str
+
+
+def export_decision(kind: str, fmt: str, unit: str, has_small_cells: bool = False) -> FormatDecision:
+    """결과 하나를 어떤 형식으로 내보낼 수 있는지 판단한다.
+
+    kind: "simple"(합계·평균 등) | "applied"(비율·증감률·순위 등)
+    fmt: "screen"(센터 안 화면) | "png" | "report"(Word 보고서) | "csv" | "xlsx" | "ai"(외부 AI 전송)
+    unit: 집계 단위(예: "zip_code", "emd", "city", "all")
+    """
+    if fmt not in FORMATS or kind not in (SIMPLE, APPLIED):
+        raise ValueError(f"알 수 없는 형식·종류: {kind}, {fmt}")
+    if fmt == "screen":
+        return FormatDecision(True, "센터 안 화면에서만 보는 것은 가능합니다.")
+    if has_small_cells:
+        return FormatDecision(False, "10 미만 칸이 남아 있어 내보낼 수 없습니다. 먼저 가려 주세요.")
+    if unit in BLOCK_UNITS:
+        return FormatDecision(False, "우편번호 단위 결과는 센터 안 화면에서만 볼 수 있습니다.")
+    if kind == APPLIED:
+        return FormatDecision(True, "비율·증감률·순위 같은 응용집계는 수치를 포함해 반출할 수 있습니다.")
+    if fmt in ("png", "report"):
+        return FormatDecision(True, "합계·평균은 그림·보고서 형태로, 10 미만 수치가 없으면 반출할 수 있습니다.")
+    return FormatDecision(False, "합계·평균 같은 단순집계는 CSV·엑셀·외부 AI로 내보낼 수 없습니다(그림·보고서는 가능).")

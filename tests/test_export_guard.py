@@ -42,3 +42,26 @@ def test_zero_kept_and_clean_table_untouched():
     out, rep = suppress(t, ["cnt"])
     assert out["cnt"].tolist() == [0, 50, 60] and rep.primary == 0
     assert is_exportable(t, ["cnt"])
+
+
+# 반출 형식 규칙 (반출 정책 2026.09.01)
+from src.export_guard import APPLIED, SIMPLE, export_decision  # noqa: E402
+
+
+def test_simple_aggregates_only_as_image_or_report():
+    assert export_decision(SIMPLE, "png", "emd").allowed
+    assert export_decision(SIMPLE, "report", "emd").allowed
+    assert not export_decision(SIMPLE, "csv", "emd").allowed
+    assert not export_decision(SIMPLE, "xlsx", "emd").allowed
+    assert not export_decision(SIMPLE, "ai", "emd").allowed
+
+
+def test_applied_aggregates_allowed_above_block():
+    for fmt in ("csv", "xlsx", "png", "report", "ai"):
+        assert export_decision(APPLIED, fmt, "emd").allowed
+
+
+def test_block_unit_and_small_cells_stay_on_screen():
+    assert not export_decision(APPLIED, "csv", "zip_code").allowed
+    assert export_decision(APPLIED, "screen", "zip_code").allowed
+    assert not export_decision(SIMPLE, "png", "emd", has_small_cells=True).allowed
