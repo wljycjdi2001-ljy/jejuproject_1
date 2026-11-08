@@ -33,3 +33,18 @@ def test_demo_summary_and_cleanup():
     end = next(b for b in at.button if "작업 종료" in b.label)
     end.click().run()
     assert not sess_dir.exists()
+
+
+def test_budget_tab_runs():
+    root = Path(__file__).resolve().parents[1]
+    if not (root / "data/synthetic/tb_local_currency.parquet").exists():
+        pytest.skip("시험용 데이터 없음")
+    at = st_testing.AppTest.from_file(str(root / "app.py"), default_timeout=120).run()
+    next(b for b in at.button if b.label == "시험용 데이터로 둘러보기").click().run()
+    at.session_state.feature = "⏱️ 예산 소진 계산"
+    at.run()
+    next(b for b in at.button if b.label == "계산하기").click().run()
+    assert not at.exception
+    rb, cmp_df = at.session_state.budget
+    assert rb.dates["보통"] is not None and len(cmp_df) >= 3
+    next(b for b in at.button if "작업 종료" in b.label).click().run()

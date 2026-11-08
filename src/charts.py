@@ -114,3 +114,40 @@ def monthly_png(r: ReportResult) -> bytes | None:
               bbox_to_anchor=(0.5, -0.12))
     _frame(ax, f"{r.title} — 월별 결제액", _period(r))
     return _png(fig)
+
+
+def budget_png(r, events=None) -> bytes:
+    """남은 예산 추이(시나리오별) + 소진 예상일 + 보도된 적립 중단일."""
+    import matplotlib.dates as mdates
+    import pandas as pd
+
+    style = {"빠름": ("#E07A5F", "--"), "보통": ("#1F6F8B", "-"), "느림": ("#3D9970", "--"),
+             "실제(데이터)": ("#1F2933", ":")}
+    fig, ax = plt.subplots(figsize=(8, 3.8))
+    for name, g in r.curve.groupby("구분", sort=False):
+        c, ls = style.get(name, (GREY, "-"))
+        ax.plot(g["d"], g["남은 예산(억 원)"], color=c, linestyle=ls, linewidth=2, label=name)
+    d = r.dates.get("보통")
+    if d:
+        ax.axvline(pd.Timestamp(d), color="#1F6F8B", linewidth=1, alpha=0.5)
+        ax.annotate(f"소진 예상 {d:%m.%d}", xy=(pd.Timestamp(d), 0), xytext=(-6, 20), textcoords="offset points", ha="right",
+                    fontsize=9, color="#1F6F8B")
+    if events is not None:
+        lo, hi = r.curve["d"].min(), r.curve["d"].max()
+        for e in events.itertuples():
+            if lo <= e.date <= hi and "중단" in e.event:
+                ax.axvline(e.date, color="#B91C1C", linewidth=1, linestyle="-.")
+                ax.annotate(f"보도된 적립 중단 {e.date:%m.%d}", xy=(e.date, ax.get_ylim()[1]), xytext=(4, -14),
+                            textcoords="offset points", fontsize=8, color="#B91C1C")
+    ax.axhline(0, color="#9CA3AF", linewidth=0.8)
+    ax.set_ylabel("억 원", rotation=0, labelpad=18)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%y.%m.%d"))
+    ax.tick_params(axis="x", labelsize=8)
+    ax.grid(axis="y", color="#EEF1F4")
+    ax.legend(ncol=4, fontsize=8, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.12))
+    ax.set_title(f"적립 예산 남은 금액 (적립률 {r.rate * 100:g}%, {r.as_of:%Y.%m.%d} 기준)",
+                 loc="left", fontsize=12, pad=20)
+    ax.text(0, 1.02, f"{SOURCE} 기반 계산", transform=ax.transAxes, fontsize=7, color="#6B7280")
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    return _png(fig)

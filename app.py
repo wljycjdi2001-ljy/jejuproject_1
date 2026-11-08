@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from datetime import date
+
 import duckdb
 import pandas as pd
 import plotly.express as px
@@ -11,13 +13,13 @@ import streamlit as st
 
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
-from src import charts, documents, reports, screening
+from src import budget, charts, documents, reports, screening
 from src.export_guard import APPLIED, SIMPLE, export_decision, is_masked, suppress
 from src.session import CleanupError, new_session, purge_all
 
 st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide",
                    initial_sidebar_state="collapsed")
-RESULT_KEYS = ("con", "report", "screen", "demo", "r_kind", "r_area", "period_value", "feature")
+RESULT_KEYS = ("con", "report", "screen", "budget", "demo", "r_kind", "r_area", "period_value", "feature")
 
 
 # ---------------------------------------------------------------------------
@@ -400,4 +402,83 @@ elif feature == FEATURES[1]:
             st.caption("ℹ️ 시험용 데이터에는 정답(일부러 심은 이상 패턴 4곳, 관광 성수기 정상 증가 2곳)이 있습니다. "
                        "실제 성능은 센터 실데이터로만 확인할 수 있습니다.")
 else:
-    st.info("예산 소진 계산은 다음 단계에서 추가됩니다.")
+    st.write("남은 적립 예산이 **언제 바닥날지** 계산하고, 적립률을 바꾸면 얼마나 달라지는지 비교합니다. "
+             "앞으로의 결제는 **작년 같은 시기의 흐름**(요일·명절 포함)에 최근 증감을 곱해 계산합니다.")
+    days = budget.daily_totals(_con())
+    d_min, d_max = days.index[0].date(), days.index[-1].date()
+    default_as_of = date(2024, 11, 30) if d_min <= date(2024, 11, 30) <= d_max else d_max
+    a, b, c, e, go = st.columns([1.2, 1.2, 1.2, 1, 1.2], vertical_alignment="bottom")
+    total = a.number_input("총 적립 예산 (억 원)", min_value=1.0, value=154.0, step=1.0,
+                           help="2024년 보도 기준 연간 154억 원")
+    as_of = c.date_input("기준일", value=default_as_of, min_value=d_min, max_value=d_max,
+                         help="이 날까지의 데이터만 써서 계산합니다")
+    start = b.date_input("적립 시작일", value=date(as_of.year, 1, 1),
+                         help="이 날부터 기준일까지 쓴 예산을 데이터에서 계산합니다")
+    rate = e.number_input("적립률 (%)", min_value=1.0, max_value=30.0, value=10.0, step=1.0)
+    with st.expander("남은 예산을 직접 입력 (선택)"):
+        manual = st.checkbox("남은 예산을 알고 있으면 직접 입력", value=False)
+        manual_val = st.number_input("기준일의 남은 예산 (억 원)", min_value=0.0, value=10.0, step=1.0,
+                                     disabled=not manual)
+    if go.button("계산하기", type="primary", use_container_width=True):
+        try:
+            rem = manual_val * 1e8 if manual else None
+            res_b = budget.calculate(_con(), total * 1e8, rate / 100, as_of, start, rem)
+            cmp_rates = sorted({rate / 100, 0.05, 0.07, 0.10})
+            st.session_state.budget = (res_b, budget.compare_rates(_con(), total * 1e8, cmp_rates, as_of,
+                                                                    start, rem))
+        except ValueError as err:
+            st.error(str(err))
+
+    if st.session_state.get("budget"):
+        rb, cmp_df = st.session_state.budget
+        k1, k2, k3 = st.columns(3)
+        _card(k1, f"{rb.as_of:%Y.%m.%d} 기준 남은 예산", f"{rb.remaining / 1e8:,.1f}억 원",
+              f"총 {rb.budget / 1e8:,.0f}억 원 중 {rb.used / 1e8:,.1f}억 원 사용")
+        _card(k2, "소진 예상일 (보통)", budget.fmt_date(rb.dates.get("보통")),
+              (f"범위 {budget.fmt_date(rb.dates.get('빠름'))} ~ {budget.fmt_date(rb.dates.get('느림'))}"
+               if rb.has_range else "작년 흐름 그대로 가정 (범위 계산 불가)"))
+        if rb.actual_date:
+            diff = (rb.dates["보통"] - rb.actual_date).days if rb.dates.get("보통") else None
+            _card(k3, "데이터로 본 실제 소진일", budget.fmt_date(rb.actual_date),
+                  f"예측과 {diff:+d}일 차이 (검증)" if diff is not None else "")
+        else:
+            _card(k3, "데이터로 본 실제 소진일", "-",
+                  "기준일 뒤 데이터 끝까지 소진되지 않음" if rb.actual_reached_end else "기준일 뒤 데이터 없음")
+        with st.container(border=True):
+            st.markdown("\n".join(f"- {line}" for line in budget.summary_lines(rb)))
+            for n in rb.notes:
+                st.caption("ℹ️ " + n)
+
+        style = {"빠름": "#E07A5F", "보통": "#1F6F8B", "느림": "#3D9970", "실제(데이터)": "#1F2933"}
+        figb = px.line(rb.curve, x="d", y="남은 예산(억 원)", color="구분", color_discrete_map=style,
+                       title="적립 예산 남은 금액 (억 원)")
+        figb.update_traces(selector=dict(name="실제(데이터)"), line=dict(dash="dot"))
+        for nm in ("빠름", "느림"):
+            figb.update_traces(selector=dict(name=nm), line=dict(dash="dash"))
+        events = budget.policy_events()
+        lo, hi = rb.curve["d"].min(), rb.curve["d"].max()
+        for ev in events.itertuples():
+            if lo <= ev.date <= hi and "중단" in ev.event:
+                figb.add_shape(type="line", x0=ev.date, x1=ev.date, y0=0, y1=1, yref="paper",
+                               line=dict(color="#B91C1C", dash="dashdot", width=1))
+                figb.add_annotation(x=ev.date, y=1, yref="paper", showarrow=False, xanchor="left",
+                                    text=f" 보도된 적립 중단 {ev.date:%m.%d}", font=dict(color="#B91C1C", size=11))
+        figb.update_layout(height=380, margin=dict(l=10, r=10, t=40, b=10), legend_title_text="",
+                           legend=dict(orientation="h", y=-0.2), plot_bgcolor="white", xaxis_title="")
+        figb.update_yaxes(gridcolor="#EEF1F4")
+        figb.add_hline(y=0, line_color="#9CA3AF", line_width=1)
+        g1, g2 = st.columns([3, 2])
+        with g1:
+            st.plotly_chart(figb, use_container_width=True)
+            st.download_button("🖼️ 이 그래프 그림 받기 (PNG)", charts.budget_png(rb, events),
+                               file_name=f"예산소진_{rb.as_of:%Y%m%d}_{rb.rate * 100:g}pct.png", mime="image/png")
+        with g2:
+            st.markdown("**적립률별 소진 예상일**")
+            st.dataframe(cmp_df, hide_index=True, use_container_width=True)
+            st.caption("적립률만 바꾸고 나머지는 같다고 본 계산입니다(시작일부터 그 적립률이었다고 가정). "
+                       "적립률이 바뀌어 결제가 줄어드는 효과는 넣지 않았습니다.")
+        st.caption("⚠️ 넣지 않은 것: 1인 월 한도, 적립 대상 가맹점 조건. 실제 적립액은 이 계산보다 적을 수 있어 "
+                   "실제 소진은 더 늦어질 수 있습니다. 탐나는전 데이터 수록 기간 밖의 해(예: 2026년)는 새 데이터가 들어와야 계산할 수 있습니다.")
+        if st.session_state.get("demo"):
+            st.caption("ℹ️ 시험용 데이터는 2024년 결제액을 보도된 예산(154억 원)에 맞춰 만들었으므로, "
+                       "여기서의 '예측과 실제의 차이'는 검증이 아니라 시연입니다. 검증은 센터 실데이터로만 합니다.")

@@ -1,0 +1,190 @@
+"""적립 예산 소진 계산 (도구 ⑥).
+
+이용자가 넣는 값: 연간(총) 예산, 적립 시작일, 기준일, 적립률.
+1. 이미 쓴 예산 = 적립 시작일 ~ 기준일 실제 결제액 × 적립률 (데이터에서 계산)
+   남은 예산 = 총 예산 − 이미 쓴 예산
+2. 앞으로의 결제액 = 기준일까지의 데이터에서 '1년 전 같은 요일'(364일 전)의 결제액 × 작년 대비 증감
+   - 요일·명절 흐름이 그대로 반영된다.
+   - 작년 대비 증감: 기준일 직전 8주 합계 ÷ 1년 전 같은 8주 합계 → '보통'
+     최근 12주 주별 증감의 하위 20%·상위 80% → '느림'·'빠름'
+   - 1년치가 안 되면 증감을 알 수 없으므로 '보통'(작년 흐름 그대로)만 내고 범위는 내지 않는다.
+3. 남은 예산이 0 이하가 되는 첫날 = 소진 예상일.
+4. 기준일 뒤의 실제 데이터가 있으면 실제 소진일도 계산해 예측과 비교한다(검증).
+
+넣지 않은 것(근거 데이터 없음): 1인 월 한도, 적립 대상 가맹점 조건, 적립률 변경으로 결제가 줄어드는 효과.
+→ 실제 적립액은 이 계산보다 적을 수 있고, 그러면 실제 소진은 더 늦어진다.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+POLICY = Path(__file__).resolve().parents[1] / "config" / "policy_history.csv"
+HORIZON_DAYS = 730
+SCENARIOS = ("빠름", "보통", "느림")
+
+
+@dataclass
+class BudgetResult:
+    start: date
+    as_of: date
+    budget: float              # 원
+    used: float                # 원 (적립 시작일 ~ 기준일)
+    remaining: float           # 원 (기준일 기준)
+    rate: float                # 0.10 = 10%
+    growth: dict[str, float]   # 시나리오별 작년 대비 배수
+    dates: dict[str, date | None]   # 시나리오별 소진 예상일 (기간 안에 소진되지 않으면 None)
+    curve: pd.DataFrame        # d, 구분, 남은 예산(억 원)
+    actual_date: date | None = None      # 데이터로 본 실제 소진일 (기준일 뒤 데이터가 있을 때)
+    actual_reached_end: bool = False     # 데이터 끝까지 소진되지 않았는지
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def has_range(self) -> bool:
+        return "빠름" in self.dates
+
+
+def daily_totals(con) -> pd.Series:
+    df = con.execute("SELECT d, SUM(amount) AS a FROM vw_lc_daily GROUP BY d ORDER BY d").df()
+    s = pd.Series(df["a"].astype(float).values, index=pd.to_datetime(df["d"]))
+    return s.asfreq("D", fill_value=0.0)
+
+
+def policy_events(path: Path = POLICY) -> pd.DataFrame:
+    try:
+        return pd.read_csv(path, parse_dates=["date"])
+    except (FileNotFoundError, ValueError):
+        return pd.DataFrame(columns=["date", "event", "accrual_rate", "source"])
+
+
+def _growth(hist: pd.Series) -> dict[str, float]:
+    """작년 대비 증감 배수. 1년+8주 데이터가 없으면 '보통'=1.0만."""
+    end = hist.index[-1]
+    if (end - hist.index[0]).days < 364 + 56:
+        return {"보통": 1.0}
+    cur = hist[end - pd.Timedelta(days=55):end]
+    prev = hist[end - pd.Timedelta(days=55 + 364):end - pd.Timedelta(days=364)]
+    normal = float(cur.sum() / prev.sum()) if prev.sum() > 0 else 1.0
+    weekly = []
+    for w in range(12):
+        e = end - pd.Timedelta(days=7 * w)
+        c = hist[e - pd.Timedelta(days=6):e].sum()
+        p = hist[e - pd.Timedelta(days=6 + 364):e - pd.Timedelta(days=364)].sum()
+        if p > 0:
+            weekly.append(c / p)
+    if len(weekly) < 8:
+        return {"보통": normal}
+    lo, hi = np.percentile(weekly, [20, 80])
+    return {"빠름": float(max(hi, normal)), "보통": normal, "느림": float(min(lo, normal))}
+
+
+def _forecast(hist: pd.Series, days: int) -> tuple[pd.DatetimeIndex, np.ndarray, np.ndarray]:
+    """앞으로 days일의 '1년 전 같은 요일' 결제액과, 몇 년 전 값을 썼는지(k)."""
+    first, end = hist.index[0], hist.index[-1]
+    idx = pd.date_range(end + pd.Timedelta(days=1), periods=days, freq="D")
+    base, k = np.full(days, np.nan), np.zeros(days)
+    for i, t in enumerate(idx):
+        j = 1
+        b = t - pd.Timedelta(days=364)
+        while b > end:
+            j += 1
+            b = t - pd.Timedelta(days=364 * j)
+        if b < first:            # 1년치가 안 되면 가장 가까운 같은 요일 (1주씩 뒤로)
+            while b < first:
+                b += pd.Timedelta(days=7)
+            if b > end:
+                continue
+        base[i], k[i] = hist[b], j
+    return idx, base, k
+
+
+def _depletion(idx, daily_use: np.ndarray, remaining: float) -> tuple[date | None, np.ndarray]:
+    left = remaining - np.nancumsum(daily_use)
+    hit = np.where(left <= 0)[0]
+    return (idx[hit[0]].date() if len(hit) else None), left
+
+
+def calculate(con, budget: float, rate: float, as_of: date, start: date | None = None,
+              remaining: float | None = None, horizon: int = HORIZON_DAYS) -> BudgetResult:
+    """budget·remaining은 원 단위, rate는 0.10처럼 비율."""
+    s = daily_totals(con)
+    as_of_ts = pd.Timestamp(as_of)
+    if as_of_ts < s.index[0] or as_of_ts > s.index[-1]:
+        raise ValueError(f"기준일은 데이터 기간({s.index[0]:%Y-%m-%d}~{s.index[-1]:%Y-%m-%d}) 안이어야 합니다.")
+    start = start or date(as_of.year, 1, 1)
+    notes = []
+    if pd.Timestamp(start) < s.index[0]:
+        notes.append(f"적립 시작일이 데이터 시작({s.index[0]:%Y-%m-%d})보다 앞서, 그 사이 사용액은 0으로 계산했습니다.")
+    used = float(s[pd.Timestamp(start):as_of_ts].sum() * rate)
+    if remaining is None:
+        remaining = budget - used
+    hist = s[:as_of_ts]
+    growth = _growth(hist)
+    if len(growth) == 1:
+        notes.append("기준일까지 데이터가 1년 남짓보다 짧아 작년 대비 증감을 알 수 없습니다. "
+                     "작년 흐름이 그대로 이어진다고 보고 '보통'만 계산했습니다.")
+
+    idx, base, k = _forecast(hist, horizon)
+    rows, dates = [], {}
+    for name in [n for n in SCENARIOS if n in growth]:
+        use = base * np.power(growth[name], k) * rate
+        dates[name], left = _depletion(idx, use, remaining)
+        rows.append(pd.DataFrame({"d": idx, "구분": name, "남은 예산(억 원)": left / 1e8}))
+
+    actual_date, reached_end = None, False
+    future = s[as_of_ts + pd.Timedelta(days=1):]
+    if len(future):
+        a_date, a_left = _depletion(future.index, future.values * rate, remaining)
+        actual_date, reached_end = a_date, a_date is None
+        rows.append(pd.DataFrame({"d": future.index, "구분": "실제(데이터)", "남은 예산(억 원)": a_left / 1e8}))
+
+    head = pd.DataFrame({"d": [as_of_ts], "남은 예산(억 원)": [remaining / 1e8]})
+    curve = pd.concat([head.assign(구분=r["구분"].iloc[0]) for r in rows] + rows, ignore_index=True)
+    # 소진 뒤 구간은 그리지 않는다
+    curve = curve[curve.groupby("구분")["남은 예산(억 원)"].transform(
+        lambda v: (v.shift(1, fill_value=1) > 0)).astype(bool)]
+    return BudgetResult(start, as_of, budget, used, remaining, rate, growth, dates, curve,
+                        actual_date, reached_end, notes)
+
+
+def compare_rates(con, budget: float, rates: list[float], as_of: date, start: date | None = None,
+                  remaining: float | None = None) -> pd.DataFrame:
+    """적립률만 바꿔 소진 예상일 비교. 이미 쓴 예산도 그 적립률로 다시 계산한다(remaining을 주면 고정)."""
+    out = []
+    for r in sorted(set(rates)):
+        res = calculate(con, budget, r, as_of, start, remaining)
+        d = res.dates.get("보통")
+        out.append({"적립률(%)": round(r * 100, 1),
+                    "소진 예상일(보통)": d.strftime("%Y-%m-%d") if d else "2년 안에 소진 안 됨",
+                    "기준일부터(일)": (d - as_of).days if d else None,
+                    "범위": (f"{res.dates['빠름']:%y.%m.%d} ~ {res.dates['느림']:%y.%m.%d}"
+                           if res.has_range and res.dates.get("빠름") and res.dates.get("느림") else "-")})
+    return pd.DataFrame(out)
+
+
+def fmt_date(d: date | None) -> str:
+    return d.strftime("%Y.%m.%d") if d else "2년 안에 소진되지 않음"
+
+
+def summary_lines(r: BudgetResult) -> list[str]:
+    out = [f"{r.as_of:%Y.%m.%d} 기준 남은 예산은 약 {r.remaining / 1e8:,.1f}억 원입니다 "
+           f"(총 {r.budget / 1e8:,.0f}억 원 중 {r.used / 1e8:,.1f}억 원 사용, 적립률 {r.rate * 100:g}%)."]
+    if r.has_range:
+        out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}(보통)이며, "
+                   f"결제 흐름에 따라 {fmt_date(r.dates['빠름'])} ~ {fmt_date(r.dates['느림'])} 사이입니다.")
+    else:
+        out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}입니다(작년 흐름 그대로 가정).")
+    g = r.growth["보통"]
+    out.append(f"최근 결제액은 작년 같은 시기의 {g:.2f}배로 계산했습니다." if len(r.growth) > 1 else
+               "작년 대비 증감은 반영하지 못했습니다.")
+    if r.actual_date:
+        diff = (r.dates["보통"] - r.actual_date).days if r.dates.get("보통") else None
+        txt = f"데이터로 본 실제 소진일은 {fmt_date(r.actual_date)}입니다"
+        out.append(txt + (f"(예측과 {diff:+d}일 차이)." if diff is not None else "."))
+    elif r.actual_reached_end:
+        out.append("기준일 뒤 데이터 끝까지는 실제로 소진되지 않았습니다.")
+    return out

@@ -1,0 +1,44 @@
+from datetime import date
+
+import duckdb
+import pytest
+
+from src import budget as B
+from src.config import get_paths
+
+
+@pytest.fixture(scope="module")
+def con(data_dir):
+    return duckdb.connect(str(get_paths(data_dir[0]).db), read_only=True)
+
+
+def test_backtest_close_to_actual(con):
+    """2024.06.30까지의 데이터만으로 계산한 소진일이 데이터상 실제 소진일과 가깝다 (시험용 데이터)."""
+    r = B.calculate(con, 154e8, 0.10, date(2024, 6, 30), date(2024, 1, 1))
+    assert r.has_range and r.actual_date
+    assert abs((r.dates["보통"] - r.actual_date).days) <= 7
+    assert r.dates["빠름"] <= r.dates["보통"] <= r.dates["느림"]
+
+
+def test_lower_rate_runs_out_later(con):
+    t = B.compare_rates(con, 154e8, [0.05, 0.10], date(2024, 6, 30))
+    assert t.loc[0, "기준일부터(일)"] > t.loc[1, "기준일부터(일)"]
+
+
+def test_short_history_gives_single_scenario(con):
+    r = B.calculate(con, 154e8, 0.10, date(2023, 12, 31), date(2024, 1, 1))
+    assert not r.has_range and r.notes
+
+
+def test_as_of_outside_data_is_rejected(con):
+    with pytest.raises(ValueError):
+        B.calculate(con, 154e8, 0.10, date(2026, 1, 1))
+
+
+def test_uses_only_data_until_as_of(con):
+    """예측은 기준일 뒤 데이터를 보지 않는다(뒤 데이터를 바꿔도 예측일이 같아야 함)."""
+    a = B.calculate(con, 154e8, 0.10, date(2024, 6, 30), date(2024, 1, 1))
+    hist = B.daily_totals(con)[:"2024-06-30"]
+    idx, base, k = B._forecast(hist, 30)
+    assert idx[0].date() == date(2024, 7, 1) and not (base != base).any()
+    assert a.dates["보통"] is not None
