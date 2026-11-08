@@ -1,0 +1,14 @@
+# 필수 (센터 PC 오프라인 설치 대상)
+duckdb==2.0.0
+pandas==3.1.1
+numpy==2.5.4
+streamlit==1.67.0
+plotly==7.1.0
+pyyaml==6.0.3
+openpyxl==3.1.5
+python-docx==1.2.0
+
+# 개발·검증
+pytest==9.2.0
+
+# 선택 (AI 모드): pip install google-genai

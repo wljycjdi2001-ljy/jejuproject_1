@@ -14,3 +14,8 @@ data/raw/
 __pycache__/
 *.pyc
 .DS_Store
+
+# 생성물 (시드 고정으로 언제든 재생성 가능)
+data/synthetic/
+data/processed/
+.pytest_cache/
