@@ -143,14 +143,14 @@ def _card(col, label, value, sub=""):
         st.caption(sub or " ")
 
 
-def _steps(current: int):
+def _steps(current: int, slot=None):
     names = ["① 데이터 올리기", "② 기능 고르기", "③ 결과 받기"]
     parts = []
     for i, n in enumerate(names, 1):
         cls = "on" if i == current else ("done" if i < current else "")
         parts.append(f"<span class='tw-step {cls}'>{'✓ ' if i < current else ''}{n}</span>")
-    st.markdown("<div class='tw-steps'>" + "<span class='tw-arrow'>→</span>".join(parts) + "</div>",
-                unsafe_allow_html=True)
+    (slot or st).markdown("<div class='tw-steps'>" + "<span class='tw-arrow'>→</span>".join(parts) + "</div>",
+                          unsafe_allow_html=True)
 
 
 def _go(page: str):
@@ -184,16 +184,12 @@ def _quick_budget():
 # 머리글
 sess = _session()
 built = bool(st.session_state.get("built"))
-page = st.session_state.get("feature", HOME) if built else None
-has_result = bool((page == REPORT and st.session_state.get("report")) or
-                  (page == SCREEN and st.session_state.get("screen")) or
-                  (page == BUDGET and st.session_state.get("budget")))
 
 head, end_col = st.columns([5, 1.1], vertical_alignment="center")
 with head:
     st.markdown("### 📊 TamnaWatch &nbsp;<span style='font-size:.95rem;color:#6B7280;font-weight:400'>"
                 "탐나는전 데이터 → 반출 가능한 보고서·그래프</span>", unsafe_allow_html=True)
-    _steps(1 if not built else (3 if has_result else 2))
+    steps_slot = st.empty()      # 결과가 만들어진 뒤에 채운다(맨 아래)
 with end_col:
     st.button("🧹 작업 종료 (데이터 삭제)", on_click=_end_session, use_container_width=True,
               help="올린 데이터와 결과를 모두 지웁니다. 센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요.")
@@ -260,9 +256,16 @@ def _upload_box():
 
 
 if not built:
+    _steps(1, steps_slot)
     with st.container(border=True):
         st.markdown("#### ① 데이터 올리기")
         _upload_box()
+        with st.expander("어떤 파일을 올리나요? (센터에서 받는 방법)"):
+            st.markdown(
+                "- **탐나는전 이용 현황 (1-32)**: 센터 데이터 화면에서 표를 고르고 기간을 한 달씩 지정해 CSV로 받습니다.\n"
+                "- **카드 이용 현황(읍면동)_v02 (1-08)**: 같은 방법으로 받습니다. 있으면 '일반 카드와 비교'가 가능해집니다.\n"
+                "- 읍면동은 지정하지 말고 **전체**, 컬럼도 **전체**로 받으세요. 파일 이름은 바꾸지 않아도 됩니다.\n"
+                "- 여러 달이 필요하면 센터 운영자에게 미리 내려받기를 요청할 수 있습니다.")
     st.stop()
 
 # ---------------------------------------------------------------------------
@@ -521,7 +524,8 @@ def page_screen():
 def page_budget():
     days = budget.daily_totals(_con())
     d_min, d_max = days.index[0].date(), days.index[-1].date()
-    default_as_of = date(2024, 11, 30) if d_min <= date(2024, 11, 30) <= d_max else d_max
+    # 기본값: 2024년 상반기 말 → 하반기 소진일을 예측해 실제(2024.12.12 적립 중단)와 비교할 수 있다
+    default_as_of = date(2024, 6, 30) if d_min <= date(2024, 6, 30) <= d_max else d_max
     side, main = st.columns([1, 3.2], gap="large")
     with side:
         with st.container(border=True):
@@ -555,13 +559,12 @@ def page_budget():
         k1, k2, k3 = st.columns(3)
         _card(k1, f"{rb.as_of:%y.%m.%d} 기준 남은 예산", f"{rb.remaining / 1e8:,.1f}억 원",
               f"총 {rb.budget / 1e8:,.0f}억 원 중 {rb.used / 1e8:,.1f}억 원 사용")
-        _card(k2, "소진 예상일", budget.fmt_date(rb.dates.get("보통")),
-              (f"범위 {budget.fmt_date(rb.dates.get('빠름'))} ~ {budget.fmt_date(rb.dates.get('느림'))}"
-               if rb.has_range else "작년 흐름 그대로 가정 (범위 계산 불가)"))
+        _card(k2, "소진 예상일", budget.fmt_date(rb.dates.get("보통")), budget.range_text(rb))
         if rb.actual_date:
             diff = (rb.dates["보통"] - rb.actual_date).days if rb.dates.get("보통") else None
+            tag = "시연 — 시험용 데이터" if st.session_state.get("demo") else "검증"
             _card(k3, "데이터로 본 실제 소진일", budget.fmt_date(rb.actual_date),
-                  f"예측과 {diff:+d}일 차이 (검증)" if diff is not None else "")
+                  f"예측과 {diff:+d}일 차이 ({tag})" if diff is not None else "")
         else:
             _card(k3, "데이터로 본 실제 소진일", "-",
                   "기준일 뒤 데이터 끝까지 소진되지 않음" if rb.actual_reached_end else "기준일 뒤 데이터 없음")
@@ -596,9 +599,13 @@ def page_budget():
             st.caption("적립률만 바꾸고 나머지는 같다고 본 계산입니다(시작일부터 그 적립률이었다고 가정).")
 
         with st.container(border=True):
-            st.markdown("**③ 결과 받기**")
-            st.download_button("🖼️ 남은 예산 그래프 (PNG)", charts.budget_png(rb, events), type="primary",
-                               file_name=f"예산소진_{rb.as_of:%Y%m%d}_{rb.rate * 100:g}pct.png", mime="image/png")
+            st.markdown("**③ 결과 받기** — 반출 신청 가능한 형태입니다")
+            b1, b2, _ = st.columns([1, 1, 2])
+            b1.download_button("📄 보고서 초안 (Word)", documents.budget_docx(rb, cmp_df, events), type="primary",
+                               file_name=f"예산소진보고서_{rb.as_of:%Y%m%d}.docx", use_container_width=True)
+            b2.download_button("🖼️ 남은 예산 그래프 (PNG)", charts.budget_png(rb, events),
+                               file_name=f"예산소진_{rb.as_of:%Y%m%d}_{rb.rate * 100:g}pct.png", mime="image/png",
+                               use_container_width=True)
         st.caption("⚠️ 넣지 않은 것: 1인 월 한도, 적립 대상 가맹점 조건, 적립률 변경에 따른 결제 감소. "
                    "실제 적립액은 이 계산보다 적을 수 있어 실제 소진은 더 늦어질 수 있습니다. "
                    "데이터 수록 기간 밖의 해(예: 2026년)는 새 데이터가 들어와야 계산할 수 있습니다.")
@@ -608,3 +615,8 @@ def page_budget():
 
 
 {HOME: page_home, REPORT: page_report, SCREEN: page_screen, BUDGET: page_budget}[page]()
+
+has_result = bool((page == REPORT and st.session_state.get("report")) or
+                  (page == SCREEN and st.session_state.get("screen")) or
+                  (page == BUDGET and st.session_state.get("budget")))
+_steps(3 if has_result else 2, steps_slot)

@@ -158,11 +158,14 @@ def compare_rates(con, budget: float, rates: list[float], as_of: date, start: da
     for r in sorted(set(rates)):
         res = calculate(con, budget, r, as_of, start, remaining)
         d = res.dates.get("보통")
-        out.append({"적립률(%)": round(r * 100, 1),
-                    "소진 예상일(보통)": d.strftime("%Y-%m-%d") if d else "2년 안에 소진 안 됨",
-                    "기준일부터(일)": (d - as_of).days if d else None,
-                    "범위": (f"{res.dates['빠름']:%y.%m.%d} ~ {res.dates['느림']:%y.%m.%d}"
-                           if res.has_range and res.dates.get("빠름") and res.dates.get("느림") else "-")})
+        rng = "-"
+        if res.has_range and res.dates.get("빠름") and res.dates.get("느림"):
+            a, b = res.dates["빠름"], res.dates["느림"]
+            rng = f"{a:%y.%m.%d}" if a == b else f"{a:%y.%m.%d}~{b:%y.%m.%d}"
+        out.append({"적립률": f"{r * 100:g}%",
+                    "소진 예상일": d.strftime("%y.%m.%d") if d else "2년 안 소진 안 됨",
+                    "남은 일수": (d - as_of).days if d else None,
+                    "범위": rng})
     return pd.DataFrame(out)
 
 
@@ -173,9 +176,11 @@ def fmt_date(d: date | None) -> str:
 def summary_lines(r: BudgetResult) -> list[str]:
     out = [f"{r.as_of:%Y.%m.%d} 기준 남은 예산은 약 {r.remaining / 1e8:,.1f}억 원입니다 "
            f"(총 {r.budget / 1e8:,.0f}억 원 중 {r.used / 1e8:,.1f}억 원 사용, 적립률 {r.rate * 100:g}%)."]
-    if r.has_range:
+    if r.has_range and r.dates.get("빠름") != r.dates.get("느림"):
         out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}(보통)이며, "
                    f"결제 흐름에 따라 {fmt_date(r.dates['빠름'])} ~ {fmt_date(r.dates['느림'])} 사이입니다.")
+    elif r.has_range:
+        out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}입니다(남은 기간이 짧아 결제 흐름이 달라도 같은 날).")
     else:
         out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}입니다(작년 흐름 그대로 가정).")
     g = r.growth["보통"]
@@ -188,3 +193,12 @@ def summary_lines(r: BudgetResult) -> list[str]:
     elif r.actual_reached_end:
         out.append("기준일 뒤 데이터 끝까지는 실제로 소진되지 않았습니다.")
     return out
+
+
+def range_text(r: BudgetResult) -> str:
+    if not r.has_range:
+        return "작년 흐름 그대로 가정 (범위 계산 불가)"
+    a, b = r.dates.get("빠름"), r.dates.get("느림")
+    if a == b:
+        return "결제 흐름이 달라도 같은 날"
+    return f"범위 {fmt_date(a)} ~ {fmt_date(b)}"

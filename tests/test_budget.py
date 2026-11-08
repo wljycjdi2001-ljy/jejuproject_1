@@ -22,7 +22,7 @@ def test_backtest_close_to_actual(con):
 
 def test_lower_rate_runs_out_later(con):
     t = B.compare_rates(con, 154e8, [0.05, 0.10], date(2024, 6, 30))
-    assert t.loc[0, "기준일부터(일)"] > t.loc[1, "기준일부터(일)"]
+    assert t.loc[0, "남은 일수"] > t.loc[1, "남은 일수"]
 
 
 def test_short_history_gives_single_scenario(con):
@@ -42,3 +42,14 @@ def test_uses_only_data_until_as_of(con):
     idx, base, k = B._forecast(hist, 30)
     assert idx[0].date() == date(2024, 7, 1) and not (base != base).any()
     assert a.dates["보통"] is not None
+
+
+def test_budget_word_report(con):
+    import io
+    from docx import Document
+    from src.documents import budget_docx
+    r = B.calculate(con, 154e8, 0.10, date(2024, 6, 30), date(2024, 1, 1))
+    t = B.compare_rates(con, 154e8, [0.05, 0.10], date(2024, 6, 30))
+    doc = Document(io.BytesIO(budget_docx(r, t, B.policy_events())))
+    text = "\n".join(p.text for p in doc.paragraphs)
+    assert len(doc.inline_shapes) == 1 and "넣지 않은 것" in text and len(doc.tables) == 1

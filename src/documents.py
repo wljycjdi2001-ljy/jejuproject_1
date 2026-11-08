@@ -94,3 +94,29 @@ def applied_xlsx(r: ReportResult) -> bytes:
                                "응용집계(비중·증감률·순위)만 담았습니다.", DRAFT]}
                      ).to_excel(w, sheet_name="출처", index=False)
     return buf.getvalue()
+
+
+def budget_docx(rb, cmp_df: pd.DataFrame, events=None) -> bytes:
+    """예산 소진 계산 보고서 초안: 요약 → 그래프 → 적립률별 비교 → 계산 방법·한계."""
+    from . import budget as B
+
+    doc = Document()
+    doc.add_heading(f"탐나는전 적립 예산 소진 계산 ({rb.as_of:%Y.%m.%d} 기준)", level=1)
+    doc.add_paragraph(f"{DRAFT} · 작성일 {date.today():%Y.%m.%d}").runs[0].italic = True
+    doc.add_heading("1. 요약", level=2)
+    for line in B.summary_lines(rb):
+        doc.add_paragraph(line, style="List Bullet")
+    doc.add_heading("2. 남은 예산 추이", level=2)
+    doc.add_picture(io.BytesIO(charts.budget_png(rb, events)), width=Cm(15.5))
+    doc.add_heading("3. 적립률별 소진 예상일", level=2)
+    _table(doc, cmp_df)
+    doc.add_heading("4. 계산 방법과 한계", level=2)
+    for n in ["이미 쓴 예산 = 적립 시작일~기준일 실제 결제액 × 적립률",
+              "앞으로의 결제액 = 작년 같은 요일의 결제액 × 최근 8주 작년 대비 증감 (요일·명절 흐름 반영)",
+              "빠름·느림 = 최근 12주 주별 증감의 상위 80%·하위 20%",
+              "넣지 않은 것: 1인 월 한도, 적립 대상 가맹점 조건, 적립률 변경에 따른 결제 감소 → 실제 소진은 더 늦을 수 있음",
+              SOURCE + " 기반 계산", *rb.notes]:
+        doc.add_paragraph(n, style="List Bullet")
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
