@@ -1,50 +1,50 @@
-"""화면 연기 시험: 시험용 데이터로 요약까지 오류 없이 그려지고, 작업 종료 시 폴더가 지워지는지."""
+"""화면 연기 시험: 시험용 데이터로 각 화면이 오류 없이 그려지고, 작업 종료 시 폴더가 지워지는지."""
 from pathlib import Path
 
 import pytest
 
 st_testing = pytest.importorskip("streamlit.testing.v1")
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_demo_summary_and_cleanup():
-    root = Path(__file__).resolve().parents[1]
-    if not (root / "data/synthetic/tb_local_currency.parquet").exists():
+def _start():
+    if not (ROOT / "data/synthetic/tb_local_currency.parquet").exists():
         pytest.skip("시험용 데이터 없음 (python -m src.seeder)")
-    at = st_testing.AppTest.from_file(str(root / "app.py"), default_timeout=120).run()
+    at = st_testing.AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
     assert not at.exception
-    demo = next(b for b in at.button if b.label == "시험용 데이터로 둘러보기")
-    demo.click().run()
+    next(b for b in at.button if b.label == "시험용 데이터로 둘러보기").click().run()
     assert not at.exception
-    assert any("한눈에 보기" in m.value for m in at.markdown)
-    # 추천 버튼 한 번으로 보고서가 만들어진다
-    sug = next(b for b in at.button if "업종별 현황 보기" in b.label)
-    sug.click().run()
+    return at
+
+
+def _btn(at, text):
+    return next(b for b in at.button if text in b.label)
+
+
+def test_home_report_screen_and_cleanup():
+    at = _start()
+    assert any("무엇을 할까요" in m.value for m in at.markdown)          # 홈 화면
+    _btn(at, "현황 바로 보기").click().run()                              # 홈의 바로가기 → 보고서 화면
+    assert not at.exception and at.session_state.report.bullets
+    assert at.session_state.feature == "📝 현황 보고서"
+    _btn(at, "보고서 만들기").click().run()
     assert not at.exception
-    assert at.session_state.report.bullets
-    make = next(b for b in at.button if b.label == "보고서 만들기")
-    make.click().run()
-    assert not at.exception
-    # 추천 버튼으로 급증 구역 찾기
-    scr = next(b for b in at.button if "확인이 필요한 구역 찾기" in b.label)
-    scr.click().run()
+    at.session_state.feature = "🔎 급증 구역 확인"
+    at.run()
+    _btn(at, "확인이 필요한 구역 찾기").click().run()
     assert not at.exception
     assert len(at.session_state.screen.candidates) == 4
     sess_dir = at.session_state.sess.dir
-    end = next(b for b in at.button if "작업 종료" in b.label)
-    end.click().run()
+    _btn(at, "작업 종료").click().run()
     assert not sess_dir.exists()
 
 
-def test_budget_tab_runs():
-    root = Path(__file__).resolve().parents[1]
-    if not (root / "data/synthetic/tb_local_currency.parquet").exists():
-        pytest.skip("시험용 데이터 없음")
-    at = st_testing.AppTest.from_file(str(root / "app.py"), default_timeout=120).run()
-    next(b for b in at.button if b.label == "시험용 데이터로 둘러보기").click().run()
-    at.session_state.feature = "⏱️ 예산 소진 계산"
-    at.run()
-    next(b for b in at.button if b.label == "계산하기").click().run()
+def test_budget_page_runs():
+    at = _start()
+    _btn(at, "예산 계산하러 가기").click().run()
+    assert at.session_state.feature == "⏱️ 예산 소진 계산"
+    _btn(at, "계산하기").click().run()
     assert not at.exception
     rb, cmp_df = at.session_state.budget
     assert rb.dates["보통"] is not None and len(cmp_df) >= 3
-    next(b for b in at.button if "작업 종료" in b.label).click().run()
+    _btn(at, "작업 종료").click().run()

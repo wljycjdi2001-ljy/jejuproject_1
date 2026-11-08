@@ -105,6 +105,9 @@ def monthly_png(r: ReportResult) -> bytes | None:
         ax.annotate(f"{r.highlight[1]} 전월 대비 {r.highlight[2]:+.0f}%", xy=(i, bottom.iloc[i]),
                     xytext=(0, 14), textcoords="offset points", ha="center", fontsize=9,
                     color="#B91C1C", arrowprops=dict(arrowstyle="-", color="#B91C1C"))
+    step = max(1, -(-len(labels) // 12))     # 12칸 넘으면 일정 간격으로만 표시(글자를 눕히지 않음)
+    ax.set_xticks(range(0, len(labels), step))
+    ax.set_xticklabels(labels[::step], rotation=0)
     ax.set_ylim(0, float(bottom.max()) * 1.18)
     ax.set_ylabel("억 원", rotation=0, labelpad=18)
     ax.tick_params(axis="x", labelsize=8)
