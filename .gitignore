@@ -19,3 +19,4 @@ __pycache__/
 data/synthetic/
 data/processed/
 .pytest_cache/
+data/sessions/

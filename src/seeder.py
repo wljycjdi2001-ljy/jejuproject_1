@@ -321,18 +321,15 @@ def generate(out_dir: Path | None = None, seed: int = SEED) -> dict[str, Path]:
     })[LC_COLUMNS].sort_values(["base_ymd", "zip_code", "biz_cd", "card_nm"], ignore_index=True)
 
     bc = _generate_bc(rng, pairs, days, amount)
-    merchants = _generate_merchants(pairs)
 
     files = {
         "lc": out_dir / "tb_local_currency.parquet",
         "bc": out_dir / "tb_bc_jeju_emd_v02.parquet",
-        "merchant": out_dir / "tb_merchant.parquet",
         "labels": out_dir / "labels.csv",
         "region_crosswalk": out_dir / "region_crosswalk.csv",
     }
     lc.to_parquet(files["lc"], index=False)
     bc.to_parquet(files["bc"], index=False)
-    merchants.to_parquet(files["merchant"], index=False)
     pd.DataFrame(labels).to_csv(files["labels"], index=False)
     # 시험용 데이터는 1-32 emd를 법정동 이름으로 만들었으므로 1:1 연결
     pd.DataFrame([dict(emd=a[1], city=a[0], bjd=a[1], weight=1.0) for a in AREAS]).to_csv(
@@ -396,13 +393,6 @@ def _bc_rows(rng, m, city, bjd, area_type, dstrct, bc_cd, unit, resident, touris
     return out
 
 
-def _generate_merchants(pairs: pd.DataFrame) -> pd.DataFrame:
-    rows, k = [], 0
-    for _, r in pairs.iterrows():
-        for _ in range(int(r["merchants"])):
-            k += 1
-            rows.append(dict(merchant_id=f"M{k:06d}", biz_nm=r["biz"], zip_code=r["zip_code"], emd=r["emd"]))
-    return pd.DataFrame(rows)
 
 
 def main() -> None:

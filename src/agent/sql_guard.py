@@ -18,8 +18,8 @@ import pandas as pd
 from ..data_pipeline import connect_readonly
 
 DEFAULT_ALLOWED = frozenset({
-    "tb_local_currency", "tb_bc_jeju_emd_v02", "tb_merchant",
-    "vw_lc_daily", "vw_lc_monthly_area", "vw_bc_monthly_area", "vw_merchant_density",
+    "tb_local_currency", "tb_bc_jeju_emd_v02",
+    "vw_lc_daily", "vw_lc_monthly_area", "vw_bc_monthly_area",
     "vw_data_quality", "crosswalk_biz", "crosswalk_region", "meta_build",
 })
 
@@ -40,9 +40,9 @@ class QueryResult:
 
 
 class SqlGuard:
-    def __init__(self, data_dir: str | Path | None = None, *, allowed: frozenset[str] = DEFAULT_ALLOWED,
-                 max_rows: int = 10_000, timeout_s: float = 10.0):
-        self.con = connect_readonly(data_dir)
+    def __init__(self, data_dir: str | Path | None = None, *, db_path: str | Path | None = None,
+                 allowed: frozenset[str] = DEFAULT_ALLOWED, max_rows: int = 10_000, timeout_s: float = 10.0):
+        self.con = connect_readonly(data_dir, db_path=db_path)
         self.allowed = allowed
         self.max_rows = max_rows
         self.timeout_s = timeout_s

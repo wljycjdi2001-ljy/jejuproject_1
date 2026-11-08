@@ -18,7 +18,7 @@ def test_quality_summary(data_dir):
 def test_views_exist_and_readonly(data_dir):
     d, _ = data_dir
     con = connect_readonly(d)
-    for v in ["vw_lc_daily", "vw_lc_monthly_area", "vw_bc_monthly_area", "vw_merchant_density", "vw_data_quality"]:
+    for v in ["vw_lc_daily", "vw_lc_monthly_area", "vw_bc_monthly_area", "vw_data_quality"]:
         assert con.execute(f"SELECT count(*) FROM {v}").fetchone()[0] > 0
     with pytest.raises(Exception):
         con.execute("CREATE TABLE x (a INT)")

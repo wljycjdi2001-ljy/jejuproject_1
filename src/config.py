@@ -47,7 +47,6 @@ CONFIG_DIR = ROOT / "config"
 # 원본 테이블 이름 (명세서 v13)
 LC_TABLE = "tb_local_currency"      # 1-32 탐나는전 이용 현황
 BC_TABLE = "tb_bc_jeju_emd_v02"     # 1-08 카드 이용 현황(읍면동)_v02
-MERCHANT_TABLE = "tb_merchant"      # 제주데이터허브 가맹점 현황 (형식은 원본 확인 후 확정)
 
 LC_COLUMNS = [
     "pt_year", "pt_month", "base_ymd", "zip_code", "card_cd", "card_nm",
