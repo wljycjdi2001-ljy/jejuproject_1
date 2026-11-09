@@ -34,13 +34,13 @@
    ```bat
    git clone https://github.com/wljycjdi2001-ljy/jejuproject_1.git
    cd jejuproject_1
-   git checkout feat/data-pipeline
+   git checkout develop
    run.bat
    ```
 ### macOS
 ```bash
 git clone https://github.com/wljycjdi2001-ljy/jejuproject_1.git && cd jejuproject_1
-git checkout feat/data-pipeline && ./run.sh
+git checkout develop && ./run.sh
 ```
 
 ### 눌러 볼 순서
@@ -110,6 +110,6 @@ git checkout feat/data-pipeline && ./run.sh
 - 원칙: **직관적으로, 실무에서 실제로 쓰이게, 불확실한 기능·주장은 넣지 않는다.**
 
 ## 6. 작업 방법 (Git)
-- 최신 코드: `feat/data-pipeline` 브랜치 (곧 `main`에 합칠 예정).
-- 각자 작업은 새 브랜치에서: `git checkout -b 이름/작업내용` → 커밋 → GitHub에서 PR.
+- 최신 코드: **`develop`** 브랜치. `main`은 최종 제출 때만 합칩니다.
+- 각자 작업은 새 브랜치에서: `git checkout -b 이름/작업내용` → 커밋 → GitHub에서 `develop`으로 PR.
 - 커밋 전에 `pytest`가 통과하는지 확인해 주세요.

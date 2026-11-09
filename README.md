@@ -53,7 +53,7 @@
 ```bash
 git clone https://github.com/wljycjdi2001-ljy/jejuproject_1.git
 cd jejuproject_1
-git checkout feat/data-pipeline     # main에 합치기 전까지는 이 브랜치가 최신
+git checkout develop     # 작업은 develop, main은 최종 제출본
 ```
 
 | 컴퓨터 | 실행 |
