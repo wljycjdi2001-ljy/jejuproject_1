@@ -110,6 +110,16 @@ def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
     if any(k in q for k in ("급증", "이상", "부정", "확인이 필요", "의심", "튀")):
         return [("compare_with_card", {}, "급증 구역 질문이라 먼저 일반 카드와 비교합니다."),
                 ("check_daily", {}, "일반 카드에 없는 업종은 일별로 따로 확인합니다.")]
+    if any(k in q for k in ("도민", "외국인", "도외", "법인", "이용자 구성", "공개 데이터", "카드 소비")):
+        from .. import public_data
+        if public_data.available():
+            biz = next((b for b in public_data.biz_list() if b in q or b.split()[0] in q), None)
+            if "업종" in q and not biz:
+                grp = next((g for g in public_data.GROUPS if g in q or g.replace("도외 ", "") in q), None)
+                return [("make_report", {"kind": "hub_biz", "area": grp},
+                         "이용자별 업종 소비 질문이라 공개 실데이터(허브 카드)로 업종별 보고서를 만듭니다.")]
+            return [("make_report", {"kind": "hub_users", "area": biz},
+                     "도민·도외 내국인·외국인 질문이라 공개 실데이터(허브 카드)로 이용자 구성 보고서를 만듭니다.")]
     if any(k in q for k in ("시장",)):
         return [("make_report", {"kind": "market", **period}, "전통시장 질문이라 전통시장 보고서를 만듭니다.")]
     if any(k in q for k in ("배달", "먹깨비")):

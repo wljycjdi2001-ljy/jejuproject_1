@@ -47,10 +47,12 @@ SPECS = {
     },
     "make_report": {
         "title": "③ 현황 집계",
-        "description": ("현황 보고서를 만든다. kind: area(한 읍면동의 업종별), market(전통시장), "
-                        "urban_rural(동·읍·면), delivery(공공배달앱 먹깨비). 기간은 YYYYMM."),
-        "params": {"kind": ("string", "area|market|urban_rural|delivery"),
-                   "area": ("string", "kind가 area일 때 읍면동 이름"),
+        "description": ("현황 보고서를 만든다. 탐나는전: area(한 읍면동의 업종별), market(전통시장), "
+                        "urban_rural(동·읍·면), delivery(공공배달앱 먹깨비). "
+                        "제주데이터허브 공개 실데이터(일반 카드, 2018.01~2025.06): hub_users(이용자 구성: 제주도민·도외 내국인·외국인·법인, "
+                        "area에 업종명을 주면 그 업종만), hub_biz(업종별 소비, area에 이용자 구분을 주면 그 이용자만). 기간은 YYYYMM."),
+        "params": {"kind": ("string", "area|market|urban_rural|delivery|hub_users|hub_biz"),
+                   "area": ("string", "area: 읍면동 이름 / hub_users: 업종명 / hub_biz: 제주도민·도외 내국인·외국인·법인"),
                    "start": ("string", "시작 월 YYYYMM (없으면 최근 12개월)"),
                    "end": ("string", "끝 월 YYYYMM")},
     },
@@ -113,9 +115,11 @@ def query_data(con, sql: str = "", **_) -> ToolResult:
 
 def make_report(con, kind: str = "market", area: str | None = None, start: str | None = None,
                 end: str | None = None, **_) -> ToolResult:
-    ms = reports.months(con)
     if kind not in reports.REPORTS:
         kind = "market"
+    ms = reports.months(con, kind)
+    if kind in reports.HUB_KINDS and area and area not in reports.areas(con, kind):
+        area = None          # 모르는 업종·이용자 이름이면 전체로
     if kind == "area" and (not area or area not in reports.areas(con)):
         return ToolResult("make_report", {"kind": kind, "area": area}, False,
                           f"읍면동 '{area}'을(를) 데이터에서 찾지 못했습니다.",

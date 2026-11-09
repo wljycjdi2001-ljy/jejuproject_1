@@ -60,3 +60,15 @@ def test_question_box_runs_agent_and_opens_page():
     assert at.session_state.feature == "🔎 급증 구역 확인"
     assert len(at.session_state.screen.candidates) == 4
     _btn(at, "작업 종료").click().run()
+
+
+def test_public_data_without_upload():
+    from src import public_data
+    if not public_data.available():
+        pytest.skip("공개 데이터 없음")
+    at = st_testing.AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    _btn(at, "공개 데이터로 시작").click().run()
+    assert not at.exception
+    _btn(at, "보고서 만들기").click().run()
+    assert not at.exception
+    assert "공개 실데이터" in at.session_state.report.title

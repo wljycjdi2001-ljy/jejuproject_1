@@ -51,9 +51,9 @@ def _png(fig) -> bytes:
     return buf.getvalue()
 
 
-def _frame(ax, title: str, period: str) -> None:
+def _frame(ax, title: str, period: str, source: str = SOURCE) -> None:
     ax.set_title(title, loc="left", fontsize=12, pad=20)
-    ax.text(0, 1.02, f"{SOURCE}, {period}", transform=ax.transAxes, fontsize=7, color="#6B7280")
+    ax.text(0, 1.02, f"{source}, {period}", transform=ax.transAxes, fontsize=7, color="#6B7280")
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
 
@@ -80,7 +80,7 @@ def share_png(r: ReportResult) -> bytes | None:
         ax.text(v + max(vals) * 0.01, y, f"{v:.1f}%", va="center", fontsize=9)
     ax.set_xlim(0, max(vals) * 1.15)
     ax.xaxis.set_visible(False)
-    _frame(ax, f"{r.title} — 구분별 결제 비중", _period(r))
+    _frame(ax, f"{r.title} — 구분별 결제 비중", _period(r), r.source)
     return _png(fig)
 
 
@@ -115,7 +115,7 @@ def monthly_png(r: ReportResult) -> bytes | None:
     ax.set_axisbelow(True)
     ax.legend(ncol=min(4, len(order)), fontsize=8, frameon=False, loc="upper center",
               bbox_to_anchor=(0.5, -0.12))
-    _frame(ax, f"{r.title} — 월별 결제액", _period(r))
+    _frame(ax, f"{r.title} — 월별 결제액", _period(r), r.source)
     return _png(fig)
 
 

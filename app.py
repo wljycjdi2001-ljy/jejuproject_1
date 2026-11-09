@@ -16,7 +16,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from src import budget, charts, documents, reports, screening
+from src import budget, charts, documents, public_data, reports, screening
 from src.agent import llm, planner, tools as agent_tools
 from src.config import get_paths
 from src.data_pipeline import SchemaError, build_from_files, connect_readonly
@@ -28,7 +28,7 @@ st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide",
 
 HOME, REPORT, SCREEN, BUDGET = "🏠 한눈에 보기", "📝 현황 보고서", "🔎 급증 구역 확인", "⏱️ 예산 소진 계산"
 PAGES = [HOME, REPORT, SCREEN, BUDGET]
-RESULT_KEYS = ("con", "report", "screen", "budget", "agent_run", "pending_page", "ai_down", "b_total", "b_rate", "b_asof", "b_start", "demo", "r_kind", "r_area", "period_value", "feature")
+RESULT_KEYS = ("con", "report", "screen", "budget", "agent_run", "pending_page", "hub_only", "ai_down", "b_total", "b_rate", "b_asof", "b_start", "demo", "r_kind", "r_area", "period_value", "feature")
 PALETTE = ["#1F6F8B", "#E07A5F", "#3D9970", "#F2B134", "#8E6C8A", "#4F86C6", "#B5654B", "#6B8F71"]
 GREY = "#C9CED6"
 RED = "#B91C1C"
@@ -61,6 +61,8 @@ def _reset_results():
     if con is not None:
         con.close()
     for k in RESULT_KEYS:
+        st.session_state.pop(k, None)
+    for k in [k for k in st.session_state if str(k).startswith("r_area_")]:
         st.session_state.pop(k, None)
 
 
@@ -167,7 +169,7 @@ def _quick_report(kind, area=None):
     st.session_state.feature = REPORT
     st.session_state.r_kind = kind
     if area:
-        st.session_state.r_area = area
+        st.session_state[f"r_area_{kind}"] = area
     start, end = st.session_state.get("period_value") or _default_period(ms)
     st.session_state.report = reports.build_report(_con(), kind, start, end, area)
 
@@ -256,6 +258,110 @@ def _upload_box():
             st.rerun()
 
 
+# ---------------------------------------------------------------------------
+# 📝 현황 보고서
+def page_report(hub_only: bool = False):
+    """hub_only: 업로드 없이 제주데이터허브 공개 실데이터만으로 보고서를 만든다."""
+    if not hub_only:
+        _agent_panel(REPORT)
+    kinds = [k for k in reports.REPORTS
+             if (k in reports.HUB_KINDS) == hub_only or (not hub_only and k in reports.HUB_KINDS)]
+    if not public_data.available():
+        kinds = [k for k in kinds if k not in reports.HUB_KINDS]
+    if st.session_state.get("r_kind") not in kinds:
+        st.session_state.r_kind = kinds[0]
+    side, main = st.columns([1, 3.2], gap="large")
+    with side:
+        with st.container(border=True):
+            st.markdown("**조건**")
+            kind = st.selectbox("보고서 종류", kinds, format_func=reports.REPORTS.get, key="r_kind")
+            hub = kind in reports.HUB_KINDS
+            con = None if hub else _con()
+            ms = reports.months(con, kind)
+            area = None
+            if kind in reports.TARGET_LABEL:
+                area = st.selectbox(reports.TARGET_LABEL[kind], reports.areas(con, kind), key=f"r_area_{kind}",
+                                    help="결제액이 많은 순서입니다.")
+            pv = st.session_state.get("period_value")
+            if not pv or pv[0] not in ms or pv[1] not in ms:
+                pv = _default_period(ms)
+            start, end = st.select_slider("기간", options=ms, value=tuple(pv), format_func=_mlabel)
+            st.session_state.period_value = (start, end)
+            if hub:
+                st.caption(f"📂 제주데이터허브 공개 실데이터 · [출처]({public_data.URL})")
+            if st.button("보고서 만들기", type="primary", use_container_width=True):
+                st.session_state.report = reports.build_report(con, kind, start, end, area)
+
+    with main:
+        r = st.session_state.get("report")
+        if r is None:
+            st.info("👈 왼쪽에서 조건을 고르고 [보고서 만들기] 버튼을 누르세요.")
+            return
+        p0, p1 = r.period
+        st.markdown(_md(f"#### {r.title} · {_mlabel(p0)} ~ {_mlabel(p1)}"))
+        if r.all_masked:
+            st.error("10 미만 칸이 많아 보여 줄 수 있는 결과가 없습니다. 기간을 늘리거나 더 넓은 지역으로 다시 만들어 주세요.")
+            return
+        with st.container(border=True):
+            st.markdown("**핵심 요약**")
+            st.markdown(_md("\n".join(f"- {line}" for line in r.bullets)))
+            for n in r.notes:
+                st.caption("🔒 " + n)
+
+        shown = r.simple[~is_masked(r.simple["건수"])].copy()
+        shown["월"] = shown["ym"].map(_mlabel)
+        shown["결제액"] = shown["결제액"].astype(float) / 1e8
+        cmap = _colors(r.simple["구분"].unique())
+        g1, g2 = st.columns([3, 2])
+        with g1:
+            fig = px.bar(shown, x="월", y="결제액", color="구분", title="월별 결제액 (억 원)",
+                         color_discrete_map=cmap)
+            fig = _month_axis(_base(fig, 380), list(shown["월"]))
+            if r.highlight:
+                hm = _mlabel(r.highlight[0])
+                top_y = shown.groupby("월")["결제액"].sum().get(hm)
+                cats = list(dict.fromkeys(shown["월"]))
+                if top_y is not None and hm in cats:
+                    # '24.05' 같은 글자는 숫자로 읽혀 축이 망가지므로 몇 번째 막대인지로 지정
+                    fig.add_annotation(x=cats.index(hm), y=top_y, showarrow=True, arrowhead=0, ay=-28,
+                                       text=f"{r.highlight[1]} 전월 대비 {r.highlight[2]:+.0f}%",
+                                       font=dict(color=RED))
+            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        with g2:
+            ps = r.period_share[~is_masked(r.period_share["비중(%)"])].copy()
+            ps["비중(%)"] = ps["비중(%)"].astype(float)
+            fig2 = px.bar(ps, x="비중(%)", y="구분", orientation="h", text="비중(%)",
+                          color="구분", color_discrete_map=cmap, title="구분별 결제 비중 (기간 전체)")
+            fig2.update_traces(texttemplate="%{text:.1f}%", textposition="outside", cliponaxis=False)
+            fig2 = _base(fig2, 380, legend=False)
+            fig2.update_xaxes(visible=False)
+            fig2.update_yaxes(type="category", categoryorder="total ascending")
+            st.plotly_chart(fig2, use_container_width=True, config={"displayModeBar": False})
+
+        with st.container(border=True):
+            st.markdown("**③ 결과 받기** — " + ("공개 데이터라 자유롭게 쓸 수 있습니다(출처 표기)" if r.kind in reports.HUB_KINDS
+                                               else "모두 반출 신청 가능한 형태입니다"))
+            ok = all(export_decision(k, f, "emd").allowed
+                     for k, f in [(SIMPLE, "report"), (APPLIED, "xlsx"), (SIMPLE, "png")])
+            d1, d2, d3, d4 = st.columns(4)
+            d1.download_button("📄 보고서 초안 (Word)", documents.report_docx(r), type="primary",
+                               file_name=f"현황보고서_{r.kind}_{p0}_{p1}.docx", use_container_width=True)
+            png = charts.monthly_png(r)
+            if png:
+                d2.download_button("🖼️ 월별 그래프 (PNG)", png, file_name=f"월별결제액_{r.kind}_{p0}_{p1}.png",
+                                   mime="image/png", use_container_width=True)
+            png2 = charts.share_png(r)
+            if png2:
+                d3.download_button("🖼️ 비중 그래프 (PNG)", png2, file_name=f"구분별비중_{r.kind}_{p0}_{p1}.png",
+                                   mime="image/png", use_container_width=True)
+            d4.download_button("📊 비중·증감률 표 (엑셀)", documents.applied_xlsx(r),
+                               file_name=f"비중증감률_{r.kind}_{p0}_{p1}.xlsx", use_container_width=True)
+            if not ok:
+                st.warning("반출 기준을 확인하세요.")
+        with st.expander("비중·증감률 표 보기"):
+            st.dataframe(r.applied.rename(columns={"ym": "월"}), hide_index=True, use_container_width=True)
+
+
 if not built:
     _steps(1, steps_slot)
     with st.container(border=True):
@@ -267,6 +373,19 @@ if not built:
                 "- **카드 이용 현황(읍면동)_v02 (1-08)**: 같은 방법으로 받습니다. 있으면 '일반 카드와 비교'가 가능해집니다.\n"
                 "- 읍면동은 지정하지 말고 **전체**, 컬럼도 **전체**로 받으세요. 파일 이름은 바꾸지 않아도 됩니다.\n"
                 "- 여러 달이 필요하면 센터 운영자에게 미리 내려받기를 요청할 수 있습니다.")
+    if public_data.available():
+        with st.container(border=True):
+            c1, c2 = st.columns([4, 1.3], vertical_alignment="center")
+            c1.markdown("**📂 파일 없이 공개 실데이터로 보기** — 제주데이터허브 「업종별 성별 카드 이용 정보」"
+                        "(제공: 제주빅데이터센터, 2018.01~2025.06)로 도민·도외 내국인·외국인·법인 카드 소비 현황 보고서를 만듭니다.")
+            if c2.button("공개 데이터로 시작", type="primary" if not st.session_state.get("hub_only") else "secondary",
+                         use_container_width=True):
+                st.session_state.hub_only = True
+                st.rerun()
+        if st.session_state.get("hub_only"):
+            st.markdown("#### 📊 공개 실데이터 현황 보고서")
+            page_report(hub_only=True)
+            _steps(3 if st.session_state.get("report") else 2, steps_slot)
     st.stop()
 
 # ---------------------------------------------------------------------------
@@ -323,7 +442,7 @@ if asked and question.strip():
             st.session_state.report = res.local
             st.session_state.r_kind = res.args.get("kind", "market")      # 왼쪽 조건도 결과와 똑같이 맞춘다
             if res.args.get("area"):
-                st.session_state.r_area = res.args["area"]
+                st.session_state[f"r_area_{res.args.get('kind', 'area')}"] = res.args["area"]
             st.session_state.period_value = (res.args["start"], res.args["end"])
         elif name in ("compare_with_card", "check_daily"):
             st.session_state.screen = res.local
@@ -439,96 +558,6 @@ def page_home():
         st.caption("받는 것: 소진 예상일 · 남은 예산 그래프 · 적립률별 비교표")
         st.button("예산 계산하러 가기", type="primary", use_container_width=True,
                   on_click=_quick_budget, key="q_budget")
-
-
-# ---------------------------------------------------------------------------
-# 📝 현황 보고서
-def page_report():
-    _agent_panel(REPORT)
-    ms = reports.months(_con())
-    side, main = st.columns([1, 3.2], gap="large")
-    with side:
-        with st.container(border=True):
-            st.markdown("**조건**")
-            kind = st.selectbox("보고서 종류", list(reports.REPORTS), format_func=reports.REPORTS.get, key="r_kind")
-            area = None
-            if kind == "area":
-                area = st.selectbox("읍면동", reports.areas(_con()), key="r_area", help="결제액이 많은 순서입니다.")
-            pv = st.session_state.get("period_value")
-            if not pv or pv[0] not in ms or pv[1] not in ms:
-                pv = _default_period(ms)
-            start, end = st.select_slider("기간", options=ms, value=tuple(pv), format_func=_mlabel)
-            st.session_state.period_value = (start, end)
-            if st.button("보고서 만들기", type="primary", use_container_width=True):
-                st.session_state.report = reports.build_report(_con(), kind, start, end, area)
-
-    with main:
-        r = st.session_state.get("report")
-        if r is None:
-            st.info("👈 왼쪽에서 조건을 고르고 [보고서 만들기] 버튼을 누르세요.")
-            return
-        p0, p1 = r.period
-        st.markdown(_md(f"#### {r.title} · {_mlabel(p0)} ~ {_mlabel(p1)}"))
-        if r.all_masked:
-            st.error("10 미만 칸이 많아 보여 줄 수 있는 결과가 없습니다. 기간을 늘리거나 더 넓은 지역으로 다시 만들어 주세요.")
-            return
-        with st.container(border=True):
-            st.markdown("**핵심 요약**")
-            st.markdown(_md("\n".join(f"- {line}" for line in r.bullets)))
-            for n in r.notes:
-                st.caption("🔒 " + n)
-
-        shown = r.simple[~is_masked(r.simple["건수"])].copy()
-        shown["월"] = shown["ym"].map(_mlabel)
-        shown["결제액"] = shown["결제액"].astype(float) / 1e8
-        cmap = _colors(r.simple["구분"].unique())
-        g1, g2 = st.columns([3, 2])
-        with g1:
-            fig = px.bar(shown, x="월", y="결제액", color="구분", title="월별 결제액 (억 원)",
-                         color_discrete_map=cmap)
-            fig = _month_axis(_base(fig, 380), list(shown["월"]))
-            if r.highlight:
-                hm = _mlabel(r.highlight[0])
-                top_y = shown.groupby("월")["결제액"].sum().get(hm)
-                cats = list(dict.fromkeys(shown["월"]))
-                if top_y is not None and hm in cats:
-                    # '24.05' 같은 글자는 숫자로 읽혀 축이 망가지므로 몇 번째 막대인지로 지정
-                    fig.add_annotation(x=cats.index(hm), y=top_y, showarrow=True, arrowhead=0, ay=-28,
-                                       text=f"{r.highlight[1]} 전월 대비 {r.highlight[2]:+.0f}%",
-                                       font=dict(color=RED))
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-        with g2:
-            ps = r.period_share[~is_masked(r.period_share["비중(%)"])].copy()
-            ps["비중(%)"] = ps["비중(%)"].astype(float)
-            fig2 = px.bar(ps, x="비중(%)", y="구분", orientation="h", text="비중(%)",
-                          color="구분", color_discrete_map=cmap, title="구분별 결제 비중 (기간 전체)")
-            fig2.update_traces(texttemplate="%{text:.1f}%", textposition="outside", cliponaxis=False)
-            fig2 = _base(fig2, 380, legend=False)
-            fig2.update_xaxes(visible=False)
-            fig2.update_yaxes(type="category", categoryorder="total ascending")
-            st.plotly_chart(fig2, use_container_width=True, config={"displayModeBar": False})
-
-        with st.container(border=True):
-            st.markdown("**③ 결과 받기** — 모두 반출 신청 가능한 형태입니다")
-            ok = all(export_decision(k, f, "emd").allowed
-                     for k, f in [(SIMPLE, "report"), (APPLIED, "xlsx"), (SIMPLE, "png")])
-            d1, d2, d3, d4 = st.columns(4)
-            d1.download_button("📄 보고서 초안 (Word)", documents.report_docx(r), type="primary",
-                               file_name=f"현황보고서_{r.kind}_{p0}_{p1}.docx", use_container_width=True)
-            png = charts.monthly_png(r)
-            if png:
-                d2.download_button("🖼️ 월별 그래프 (PNG)", png, file_name=f"월별결제액_{r.kind}_{p0}_{p1}.png",
-                                   mime="image/png", use_container_width=True)
-            png2 = charts.share_png(r)
-            if png2:
-                d3.download_button("🖼️ 비중 그래프 (PNG)", png2, file_name=f"구분별비중_{r.kind}_{p0}_{p1}.png",
-                                   mime="image/png", use_container_width=True)
-            d4.download_button("📊 비중·증감률 표 (엑셀)", documents.applied_xlsx(r),
-                               file_name=f"비중증감률_{r.kind}_{p0}_{p1}.xlsx", use_container_width=True)
-            if not ok:
-                st.warning("반출 기준을 확인하세요.")
-        with st.expander("비중·증감률 표 보기"):
-            st.dataframe(r.applied.rename(columns={"ym": "월"}), hide_index=True, use_container_width=True)
 
 
 # ---------------------------------------------------------------------------

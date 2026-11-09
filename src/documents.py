@@ -75,7 +75,7 @@ def report_docx(r: ReportResult) -> bytes:
     _table(doc, s.rename(columns={"ym": "월"}))
 
     doc.add_heading("5. 참고", level=2)
-    for n in [SOURCE + f", {_ym(start)}~{_ym(end)}",
+    for n in [r.source + f", {_ym(start)}~{_ym(end)}",
               "10 미만인 칸은 '10 미만', 합계로 역산될 수 있어 함께 가린 칸은 '비공개'로 표시했습니다.",
               *r.notes]:
         doc.add_paragraph(n, style="List Bullet")
@@ -90,7 +90,7 @@ def applied_xlsx(r: ReportResult) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
         a.rename(columns={"ym": "월"}).to_excel(w, sheet_name="비중·증감률", index=False)
-        pd.DataFrame({"안내": [SOURCE + f", {_ym(r.period[0])}~{_ym(r.period[1])}",
+        pd.DataFrame({"안내": [r.source + f", {_ym(r.period[0])}~{_ym(r.period[1])}",
                                "응용집계(비중·증감률·순위)만 담았습니다.", DRAFT]}
                      ).to_excel(w, sheet_name="출처", index=False)
     return buf.getvalue()

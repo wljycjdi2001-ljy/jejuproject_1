@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from . import public_data
 from .export_guard import MASK, MASK_SECONDARY, is_masked, suppress
 
 REPORTS = {
@@ -25,7 +26,12 @@ REPORTS = {
     "market": "전통시장",
     "urban_rural": "동지역·읍면",
     "delivery": "공공배달앱(먹깨비)",
+    # 제주데이터허브 공개 실데이터 (센터 방문·업로드 없이 사용)
+    "hub_users": "[공개 실데이터] 카드 이용자 구성",
+    "hub_biz": "[공개 실데이터] 업종별 카드 소비",
 }
+HUB_KINDS = {"hub_users", "hub_biz"}
+LC_SOURCE = "출처: 제주빅데이터센터 「탐나는전 이용 현황」"
 TOP_BIZ = 7
 RESIDUAL = {"기타 업종", "시장 외", "그 외 결제"}   # "나머지" 구분은 1위 문장에서 뺀다
 
@@ -42,22 +48,56 @@ class ReportResult:
     all_masked: bool = False
     period_share: pd.DataFrame | None = None   # 구분, 비중(%) — 기간 전체 비중(응용집계, 가림 적용)
     highlight: tuple[str, str, float] | None = None   # 가장 크게 변한 (월, 구분, 전월 대비 %)
+    source: str = LC_SOURCE
 
 
 def _sql_str(v: str) -> str:
     return "'" + v.replace("'", "''") + "'"
 
 
-def months(con) -> list[str]:
+def months(con, kind: str | None = None) -> list[str]:
+    if kind in HUB_KINDS:
+        return public_data.months()
     return [r[0] for r in con.execute("SELECT DISTINCT ym FROM vw_lc_daily ORDER BY ym").fetchall()]
 
 
-def areas(con) -> list[str]:
+def areas(con, kind: str | None = None) -> list[str]:
+    """보고서 종류별 '대상' 선택지: 동네별=읍면동, 이용자 구성=업종(전체 포함), 업종별=이용자 구분(전체 포함)."""
+    if kind == "hub_users":
+        return ["전체 업종"] + public_data.biz_list()
+    if kind == "hub_biz":
+        return ["전체 이용자"] + public_data.GROUPS
     return [r[0] for r in con.execute(
         "SELECT emd FROM vw_lc_daily GROUP BY emd ORDER BY SUM(amount) DESC").fetchall()]
 
 
+TARGET_LABEL = {"area": "읍면동", "hub_users": "업종", "hub_biz": "이용자"}
+
+
+def _long_hub(kind: str, start: str, end: str, target: str | None) -> pd.DataFrame:
+    con = public_data.connect()
+    where = f"ym BETWEEN {_sql_str(start)} AND {_sql_str(end)}"
+    if kind == "hub_users":
+        if target and target != "전체 업종":
+            where += f" AND biz_nm = {_sql_str(target)}"
+        cat = "grp"
+    else:
+        if target and target != "전체 이용자":
+            where += f" AND grp = {_sql_str(target)}"
+        # 상위 업종은 기간·대상과 상관없이 전체 데이터 기준으로 고정한다(보고서끼리 빼서 가린 칸을 역산하지 못하게)
+        top = [r[0] for r in con.execute(
+            f"SELECT biz_nm FROM vw_hub_card GROUP BY biz_nm ORDER BY SUM(amount) DESC LIMIT {TOP_BIZ}").fetchall()]
+        names = ", ".join(_sql_str(t) for t in top) or "''"
+        cat = f"CASE WHEN biz_nm IN ({names}) THEN biz_nm ELSE '기타 업종' END"
+    return con.execute(f"""
+        SELECT ym, {cat} AS 구분, SUM(amount) AS 결제액, SUM(cnt) AS 건수
+        FROM vw_hub_card WHERE {where} GROUP BY ALL ORDER BY ym, 결제액 DESC
+    """).df()
+
+
 def _long(con, kind: str, start: str, end: str, area: str | None) -> pd.DataFrame:
+    if kind in HUB_KINDS:
+        return _long_hub(kind, start, end, area)
     where = f"ym BETWEEN {_sql_str(start)} AND {_sql_str(end)}"
     if kind == "area":
         if not area:
@@ -178,14 +218,17 @@ def build_report(con, kind: str, start: str, end: str, area: str | None = None) 
     if start > end:
         start, end = end, start
     df = _long(con, kind, start, end, area).reset_index(drop=True)
-    title = REPORTS[kind] + (f" — {area}" if kind == "area" else "")
+    title = REPORTS[kind]
+    if kind == "area" or (kind in HUB_KINDS and area and not area.startswith("전체")):
+        title += f" — {area}"
     if df.empty:
         return ReportResult(kind, title, (start, end), df, df, ["선택한 조건에 맞는 결제가 없습니다."],
-                            all_masked=True)
+                            all_masked=True, source=public_data.SOURCE if kind in HUB_KINDS else LC_SOURCE)
     masked_df, rep = suppress(df, ["건수"], ["결제액"], group_cols=["ym"])
     masked = is_masked(masked_df["건수"])
     applied = _applied(df, masked, start, end)
     bullets = _bullets(kind, masked_df, applied, masked, df, start, end)
     return ReportResult(kind, title, (start, end), masked_df, applied, bullets, rep.notes,
                         all_masked=not rep.ok, period_share=_period_share(df),
-                        highlight=_highlight(df, applied, masked))
+                        highlight=_highlight(df, applied, masked),
+                        source=public_data.SOURCE if kind in HUB_KINDS else LC_SOURCE)
