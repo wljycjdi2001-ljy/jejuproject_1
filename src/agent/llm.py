@@ -14,26 +14,40 @@ from pathlib import Path
 
 from ..config import ROOT
 
-MODEL = "gemini-2.5-flash"
+# 쓸 모델 순서: 앞의 모델이 없어지면(404) 다음 모델로 넘어간다. .env의 GEMINI_MODEL로 바꿀 수 있다.
+# (2026.11 확인: gemini-2.5-flash는 신규 사용자에게 더 이상 제공되지 않음)
+MODELS = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash")
+MODEL = MODELS[0]
 MAX_CALLS = 3
 TIMEOUT_MS = 30_000
+# 생각하는 양: 도구 고르기는 단순한 판단이라 LOW로 충분(응답이 빨라지고 비용도 줄어듦). .env의 GEMINI_THINKING으로 바꿀 수 있다.
+THINKING = "LOW"
 
 
 class LLMUnavailable(RuntimeError):
     """키가 없거나, 패키지가 없거나, 연결이 막혔을 때."""
 
 
-def api_key() -> str | None:
-    k = os.environ.get("GEMINI_API_KEY", "").strip()
-    if k:
-        return k
+def _env(name: str) -> str | None:
+    v = os.environ.get(name, "").strip()
+    if v:
+        return v
     env = ROOT / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
             line = line.strip()
-            if line.startswith("GEMINI_API_KEY="):
+            if line.startswith(f"{name}="):
                 return line.split("=", 1)[1].strip().strip('"').strip("'") or None
     return None
+
+
+def api_key() -> str | None:
+    return _env("GEMINI_API_KEY")
+
+
+def models() -> list[str]:
+    first = _env("GEMINI_MODEL")
+    return ([first] if first else []) + [m for m in MODELS if m != first]
 
 
 def available() -> bool:
@@ -52,6 +66,8 @@ def explain(e: Exception) -> str:
     """오류를 이용자가 알아들을 말로 (키 값은 넣지 않는다)."""
     code = getattr(e, "code", None) or getattr(e, "status_code", None)
     msg = str(e)
+    if code == 404 or "NOT_FOUND" in msg:
+        return "지정한 AI 모델을 쓸 수 없습니다(.env의 GEMINI_MODEL 확인)"
     if code in (401, 403) or "API_KEY_INVALID" in msg or "PERMISSION_DENIED" in msg:
         return "AI 키가 올바르지 않거나 권한이 없습니다(.env의 GEMINI_API_KEY 확인)"
     if code == 402 or "credits are depleted" in msg:
@@ -77,6 +93,8 @@ class Gemini:
         self.client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
         self.calls = 0
         self.log_path = log_path
+        self.models = models()
+        self.model = self.models[0]
 
     def _log(self, kind: str, payload) -> None:
         if not self.log_path:
@@ -94,13 +112,21 @@ class Gemini:
             system_instruction=system, temperature=0.2,
             tools=None if force_text or not tools else tools,
             automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),
+            thinking_config=t.ThinkingConfig(thinking_level=(_env("GEMINI_THINKING") or THINKING).upper()),
         )
         self.calls += 1
         self._log("send", [c.model_dump(exclude_none=True) if hasattr(c, "model_dump") else c for c in contents][-3:])
-        try:
-            resp = self.client.models.generate_content(model=MODEL, contents=contents, config=cfg)
-        except Exception as e:  # noqa: BLE001 — 네트워크·DLP·키 오류 모두 기본 모드로 전환
-            raise LLMUnavailable(explain(e)) from e
+        while True:
+            try:
+                resp = self.client.models.generate_content(model=self.model, contents=contents, config=cfg)
+                break
+            except Exception as e:  # noqa: BLE001 — 네트워크·DLP·키 오류 모두 기본 모드로 전환
+                gone = getattr(e, "code", None) == 404 or "NOT_FOUND" in str(e)
+                nxt = self.models.index(self.model) + 1
+                if gone and nxt < len(self.models):        # 모델이 없어졌으면 다음 모델로 (호출 수는 그대로)
+                    self.model = self.models[nxt]
+                    continue
+                raise LLMUnavailable(explain(e)) from e
         self._log("recv", resp.text if not resp.function_calls else [fc.model_dump() for fc in resp.function_calls])
         return resp
 

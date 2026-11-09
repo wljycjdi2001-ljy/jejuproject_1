@@ -307,7 +307,7 @@ with st.form("ask", border=True):
     question = qc.text_input("🤖 무엇이든 물어보세요", key="question",
                              placeholder="예: 노형동 업종별 현황 · 확인이 필요한 구역 찾아줘 · 적립률 7%면 예산 언제 바닥나?")
     asked = bc.form_submit_button("질문하기", type="primary", use_container_width=True)
-    mc.caption(("🟢 AI 모드 (Gemini)" if ai_on else
+    mc.caption((f"🟢 AI 모드 ({llm.models()[0]})" if ai_on else
                 ("⚪ 기본 모드 (AI 연결 안 됨)" if ai_down else "⚪ 기본 모드 (외부 AI 없음)"))
                + "\n\n숫자는 모두 이 PC에서 계산합니다")
 if asked and question.strip():
