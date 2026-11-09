@@ -47,12 +47,12 @@ SPECS = {
     },
     "make_report": {
         "title": "③ 현황 집계",
-        "description": ("현황 보고서를 만든다. 탐나는전: area(한 읍면동의 업종별), market(전통시장), "
-                        "urban_rural(동·읍·면), delivery(공공배달앱 먹깨비). "
+        "description": ("현황 보고서를 만든다. 탐나는전: area(업종별), market(전통시장), "
+                        "urban_rural(동·읍·면), delivery(공공배달앱 먹깨비). 탐나는전 보고서는 area에 읍면동을 주면 그 지역만, 없으면 제주 전체. "
                         "제주데이터허브 공개 실데이터(일반 카드, 2018.01~2025.06): hub_users(이용자 구성: 제주도민·도외 내국인·외국인·법인, "
                         "area에 업종명을 주면 그 업종만), hub_biz(업종별 소비, area에 이용자 구분을 주면 그 이용자만). 기간은 YYYYMM."),
         "params": {"kind": ("string", "area|market|urban_rural|delivery|hub_users|hub_biz"),
-                   "area": ("string", "area: 읍면동 이름 / hub_users: 업종명 / hub_biz: 제주도민·도외 내국인·외국인·법인"),
+                   "area": ("string", "탐나는전: 읍면동 이름(없으면 제주 전체) / hub_users: 업종명 / hub_biz: 제주도민·도외 내국인·외국인·법인"),
                    "start": ("string", "시작 월 YYYYMM (없으면 최근 12개월)"),
                    "end": ("string", "끝 월 YYYYMM")},
     },
@@ -123,12 +123,13 @@ def make_report(con, kind: str = "market", area: str | None = None, start: str |
     ms = reports.months(con, kind)
     if kind in reports.HUB_KINDS and area and area not in reports.areas(con, kind):
         area = None          # 모르는 업종·이용자 이름이면 전체로
-    if kind == "area" and (not area or area not in reports.areas(con)):
+    if kind not in reports.HUB_KINDS and area and area != reports.ALL and area not in reports.areas(con):
         return ToolResult("make_report", {"kind": kind, "area": area}, False,
                           f"읍면동 '{area}'을(를) 데이터에서 찾지 못했습니다.",
                           {"오류": "읍면동 이름을 찾지 못함", "가능한 예": reports.areas(con)[:10]})
     end = end if end in ms else ms[-1]
     start = start if start in ms else ms[max(0, ms.index(end) - 11)]
+    start, end = min(start, end), max(start, end)
     r = reports.build_report(con, kind, start, end, area)
     masked_share = float(is_masked(r.simple["건수"]).mean()) if len(r.simple) else 0.0
     view = {"보고서": r.title, "기간": f"{start}~{end}", "요약": r.bullets,
@@ -139,8 +140,14 @@ def make_report(con, kind: str = "market", area: str | None = None, start: str |
                       f"{r.title} {start}~{end}, 가린 칸 {masked_share:.0%}", view, r)
 
 
-def _screen(con, cfg=None) -> screening.ScreeningResult:
-    return screening.run(con, cfg)
+def _screen(con, cfg=None, cache: dict | None = None) -> screening.ScreeningResult:
+    """급증 구역 계산은 ④·⑤를 한 번에 한다. 한 질문 안에서 두 도구가 불려도 같은 기준이면 한 번만 계산."""
+    if cache is None:
+        return screening.run(con, cfg)
+    key = ("screen", repr(cfg))
+    if key not in cache:
+        cache[key] = screening.run(con, cfg)
+    return cache[key]
 
 
 def _screen_view(res: screening.ScreeningResult, kind: str) -> dict:
@@ -151,19 +158,20 @@ def _screen_view(res: screening.ScreeningResult, kind: str) -> dict:
             "관광 수요로 설명된 구역 수": len(res.explained)}
 
 
-def compare_with_card(con, cfg=None, **_) -> ToolResult:
-    res = _screen(con, cfg)
+def compare_with_card(con, cfg=None, cache=None, **_) -> ToolResult:
+    res = _screen(con, cfg, cache)
     view = _screen_view(res, "일반 카드와 비교")
     return ToolResult("compare_with_card", {}, True, f"후보 {view['후보 수']}곳", view, res)
 
 
-def check_daily(con, cfg=None, **_) -> ToolResult:
-    res = _screen(con, cfg)
+def check_daily(con, cfg=None, cache=None, **_) -> ToolResult:
+    res = _screen(con, cfg, cache)
     view = _screen_view(res, "일별 이상")
     return ToolResult("check_daily", {}, True, f"후보 {view['후보 수']}곳", view, res)
 
 
-def budget_calc(con, budget_eok: float = 154.0, rate_pct: float = 10.0, as_of: str | None = None, **_) -> ToolResult:
+def budget_calc(con, budget_eok: float = budget.DEFAULT_BUDGET_EOK, rate_pct: float = budget.DEFAULT_RATE_PCT,
+                as_of: str | None = None, **_) -> ToolResult:
     days = budget.daily_totals(con)
     d_min, d_max = days.index[0].date(), days.index[-1].date()
     try:
@@ -171,13 +179,16 @@ def budget_calc(con, budget_eok: float = 154.0, rate_pct: float = 10.0, as_of: s
     except ValueError:
         a = None
     if a is None or not (d_min <= a <= d_max):
-        a = date(2024, 6, 30) if d_min <= date(2024, 6, 30) <= d_max else d_max
-    rate = float(rate_pct) / 100
+        a = budget.default_as_of(d_min, d_max)
     try:
-        rb = budget.calculate(con, float(budget_eok) * 1e8, rate, a, date(a.year, 1, 1))
-    except ValueError as e:
-        return ToolResult("budget_calc", {"as_of": str(a)}, False, str(e), {"오류": str(e)})
-    cmp_df = budget.compare_rates(con, float(budget_eok) * 1e8, sorted({rate, 0.05, 0.07, 0.10}), a, date(a.year, 1, 1))
+        budget_eok, rate_pct = float(budget_eok), float(rate_pct)
+        rate = rate_pct / 100
+        rb = budget.calculate(con, budget_eok * 1e8, rate, a, date(a.year, 1, 1), series=days)
+    except (TypeError, ValueError) as e:
+        msg = str(e) if isinstance(e, ValueError) and "float" not in str(e) else "예산·적립률은 숫자여야 합니다."
+        return ToolResult("budget_calc", {"budget_eok": budget_eok, "rate_pct": rate_pct, "as_of": str(a)},
+                          False, msg, {"오류": msg})
+    cmp_df = budget.compare_rates(con, budget_eok * 1e8, sorted({rate, *budget.DEFAULT_RATES}), a, date(a.year, 1, 1))
     view = {"기준일": str(a), "적립률%": rate_pct,
             "소진 예상일": {k: (v.isoformat() if v else None) for k, v in rb.dates.items()},
             "작년 대비 결제 증감 배수": round(rb.growth["보통"], 3),
@@ -193,10 +204,15 @@ FUNCS = {"data_summary": data_summary, "query_data": query_data, "make_report": 
 
 
 def run_tool(con, name: str, args: dict | None = None, **ctx) -> ToolResult:
+    """도구 실행. 어떤 오류가 나도 화면이 멈추지 않도록 '실패한 결과'로 돌려준다."""
     if name not in FUNCS:
         return ToolResult(name, args or {}, False, f"알 수 없는 도구: {name}", {"오류": "알 수 없는 도구"})
     clean = {k: v for k, v in (args or {}).items() if k in SPECS[name]["params"]}
-    return FUNCS[name](con, **clean, **ctx)
+    try:
+        return FUNCS[name](con, **clean, **ctx)
+    except Exception as e:  # noqa: BLE001 — 오류 원문(데이터 값이 섞일 수 있음)은 AI에 보내지 않는다
+        return ToolResult(name, clean, False, f"이 조건으로는 계산하지 못했습니다 ({type(e).__name__})",
+                          {"오류": "계산하지 못함"})
 
 
 def relaxed(cfg: dict) -> dict:

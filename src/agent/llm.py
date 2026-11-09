@@ -17,7 +17,6 @@ from ..config import ROOT
 # 쓸 모델 순서: 앞의 모델이 없어지면(404) 다음 모델로 넘어간다. .env의 GEMINI_MODEL로 바꿀 수 있다.
 # (2026.11 확인: gemini-2.5-flash는 신규 사용자에게 더 이상 제공되지 않음)
 MODELS = ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash")
-MODEL = MODELS[0]
 MAX_CALLS = 3
 TIMEOUT_MS = 30_000
 # 생각하는 양: 도구 고르기는 단순한 판단이라 LOW로 충분(응답이 빨라지고 비용도 줄어듦). .env의 GEMINI_THINKING으로 바꿀 수 있다.

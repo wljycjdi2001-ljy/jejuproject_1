@@ -1,4 +1,4 @@
-"""화면 연기 시험: 시험용 데이터로 각 화면이 오류 없이 그려지고, 작업 종료 시 폴더가 지워지는지."""
+"""화면 연기 시험: 시험용 데이터로 한 장 브리핑이 오류 없이 그려지고, 조건·질문이 연결되며, 작업 종료 시 폴더가 지워지는지."""
 from pathlib import Path
 
 import pytest
@@ -21,45 +21,44 @@ def _btn(at, text):
     return next(b for b in at.button if text in b.label)
 
 
-def test_home_report_screen_and_cleanup():
+def test_briefing_shows_all_three_and_cleans_up():
     at = _start()
-    assert any("무엇을 할까요" in m.value for m in at.markdown)          # 홈 화면
-    _btn(at, "현황 바로 보기").click().run()                              # 홈의 바로가기 → 보고서 화면
-    assert not at.exception and at.session_state.report.bullets
-    assert at.session_state.feature == "📝 현황 보고서"
-    _btn(at, "보고서 만들기").click().run()
-    assert not at.exception
-    at.session_state.feature = "🔎 급증 구역 확인"
-    at.run()
-    _btn(at, "확인이 필요한 구역 찾기").click().run()
-    assert not at.exception
+    md = " ".join(m.value for m in at.markdown)
+    for title in ("① 지금 어떤가", "② 어디가 이상한가", "③ 예산은 언제 바닥나나"):
+        assert title in md
+    assert "제주 전체" in at.session_state.report.title
     assert len(at.session_state.screen.candidates) == 4
+    rb, cmp_df = at.session_state.budget
+    assert rb.dates["보통"] is not None and len(cmp_df) >= 3
+    assert any("종합 보고서" in d.label for d in at.get("download_button"))
     sess_dir = at.session_state.sess.dir
     _btn(at, "작업 종료").click().run()
     assert not sess_dir.exists()
 
 
-def test_budget_page_runs():
+def test_region_filter_changes_report_and_candidates():
     at = _start()
-    _btn(at, "예산 계산하러 가기").click().run()
-    assert at.session_state.feature == "⏱️ 예산 소진 계산"
-    _btn(at, "계산하기").click().run()
+    at.selectbox(key="f_region").select("노형동").run()
     assert not at.exception
-    rb, cmp_df = at.session_state.budget
-    assert rb.dates["보통"] is not None and len(cmp_df) >= 3
-    _btn(at, "작업 종료").click().run()
+    assert "노형동" in at.session_state.report.title
+    at.selectbox(key="f_region").select("제주 전체").run()
+    assert "제주 전체" in at.session_state.report.title
 
 
-def test_question_box_runs_agent_and_opens_page():
+def test_budget_inputs_recalculate():
     at = _start()
-    at.text_input(key="question").input("확인이 필요한 구역 찾아줘")
+    at.number_input(key="b_rate").set_value(7.0).run()
+    assert not at.exception and at.session_state.budget[0].rate == 0.07
+
+
+def test_question_fills_conditions():
+    at = _start()
+    at.text_input(key="question").input("노형동 업종별 현황 보여줘")
     next(b for b in at.button if b.label == "질문하기").click().run()
     assert not at.exception
-    run = at.session_state.agent_run
-    assert run.mode == "기본 모드" and run.page == "screen"
-    assert at.session_state.feature == "🔎 급증 구역 확인"
-    assert len(at.session_state.screen.candidates) == 4
-    _btn(at, "작업 종료").click().run()
+    assert at.session_state.agent_run.mode == "기본 모드"
+    assert at.session_state.f_region == "노형동"
+    assert "노형동" in at.session_state.report.title
 
 
 def test_public_data_without_upload():
@@ -69,6 +68,17 @@ def test_public_data_without_upload():
     at = st_testing.AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
     _btn(at, "공개 데이터로 시작").click().run()
     assert not at.exception
-    _btn(at, "보고서 만들기").click().run()
-    assert not at.exception
     assert "공개 실데이터" in at.session_state.report.title
+
+
+def test_other_tab_cleanup_shows_notice():
+    """다른 창에서 새 작업을 시작해 이 창의 작업 공간이 지워져도, 오류 대신 안내 후 처음 화면으로."""
+    import shutil
+    at = _start()
+    sess_dir = at.session_state.sess.dir
+    at.session_state.con.close()
+    del at.session_state["con"]
+    shutil.rmtree(sess_dir)
+    at.run()
+    assert not at.exception
+    assert any("다른 창에서" in w.value for w in at.warning)

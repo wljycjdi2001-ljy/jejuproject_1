@@ -124,3 +124,32 @@ def test_sql_error_text_never_reaches_ai(con, data_dir):
                          {"sql": "SELECT CAST(CAST(SUM(amount) AS VARCHAR)||'x' AS INTEGER) FROM vw_lc_daily"})
     assert not res.ok and set(res.ai_view) == {"오류"}
     assert not any(ch.isdigit() for ch in res.ai_view["오류"])        # 숫자(합계)가 한 글자도 없어야 함
+
+
+@pytest.mark.parametrize("args", [{"budget_eok": "abc"}, {"budget_eok": 0}, {"rate_pct": -5}, {"rate_pct": None}])
+def test_budget_tool_rejects_bad_ai_args(con, args):
+    """화면에서는 막히는 값이 AI 도구 호출로 들어와도 엉뚱한 소진일을 내지 않는다."""
+    r = tools.run_tool(con, "budget_calc", args)
+    assert not r.ok and "오류" in r.ai_view
+
+
+def test_tool_error_becomes_failed_result(con, monkeypatch):
+    """도구 안에서 예상 못 한 오류가 나도 화면이 멈추지 않고, 오류 원문은 AI에 가지 않는다."""
+    def boom(*a, **k):
+        raise RuntimeError("SUM=123456789 비밀 값")
+    monkeypatch.setitem(tools.FUNCS, "data_summary", boom)
+    r = tools.run_tool(con, "data_summary", {})
+    assert not r.ok and "123456789" not in json.dumps(r.ai_view, ensure_ascii=False)
+
+
+def test_screening_runs_once_per_question(con, monkeypatch):
+    calls = []
+    real = tools.screening.run
+    monkeypatch.setattr(tools.screening, "run", lambda c, cfg=None: calls.append(1) or real(c, cfg))
+    planner.ask(con, "확인이 필요한 구역 찾아줘", use_ai=False)
+    assert len(calls) == 1
+
+
+def test_report_tool_orders_reversed_period(con):
+    r = tools.run_tool(con, "make_report", {"kind": "market", "start": "202412", "end": "202401"})
+    assert r.args["start"] == "202401" and r.args["end"] == "202412"

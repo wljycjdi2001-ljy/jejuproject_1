@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +26,15 @@ import pandas as pd
 POLICY = Path(__file__).resolve().parents[1] / "config" / "policy_history.csv"
 HORIZON_DAYS = 730
 SCENARIOS = ("빠름", "보통", "느림")
+# 기본값 (화면·에이전트 공통) — 2024년 보도 기준 연간 예산 154억 원, 적립률 10%
+DEFAULT_BUDGET_EOK = 154.0
+DEFAULT_RATE_PCT = 10.0
+DEFAULT_AS_OF = date(2024, 6, 30)   # 상반기 말 → 하반기 소진일을 실제(2024.12.12 적립 중단)와 비교
+DEFAULT_RATES = (0.05, 0.07, 0.10)  # 적립률별 비교에 늘 넣는 값
+
+
+def default_as_of(d_min: date, d_max: date) -> date:
+    return DEFAULT_AS_OF if d_min <= DEFAULT_AS_OF <= d_max else d_max
 
 
 @dataclass
@@ -117,10 +126,22 @@ def _depletion(idx, daily_use: np.ndarray, remaining: float) -> tuple[date | Non
     return (idx[hit[0]].date() if len(hit) else None), left
 
 
+def validate(budget: float, rate: float, remaining: float | None = None) -> None:
+    """화면·에이전트 어느 쪽에서 들어와도 같은 기준으로 막는다. 문제가 있으면 ValueError."""
+    if not budget > 0:
+        raise ValueError("총 적립 예산은 0보다 커야 합니다.")
+    if not 0 < rate <= 1:
+        raise ValueError("적립률은 0%보다 크고 100% 이하여야 합니다.")
+    if remaining is not None and remaining < 0:
+        raise ValueError("남은 예산은 0 이상이어야 합니다.")
+
+
 def calculate(con, budget: float, rate: float, as_of: date, start: date | None = None,
-              remaining: float | None = None, horizon: int = HORIZON_DAYS) -> BudgetResult:
-    """budget·remaining은 원 단위, rate는 0.10처럼 비율."""
-    s = daily_totals(con)
+              remaining: float | None = None, horizon: int = HORIZON_DAYS,
+              series: pd.Series | None = None) -> BudgetResult:
+    """budget·remaining은 원 단위, rate는 0.10처럼 비율. series: 미리 구한 daily_totals(여러 번 계산할 때)."""
+    validate(budget, rate, remaining)
+    s = daily_totals(con) if series is None else series
     as_of_ts = pd.Timestamp(as_of)
     if as_of_ts < s.index[0] or as_of_ts > s.index[-1]:
         raise ValueError(f"기준일은 데이터 기간({s.index[0]:%Y-%m-%d}~{s.index[-1]:%Y-%m-%d}) 안이어야 합니다.")
@@ -197,19 +218,20 @@ def compare_rates(con, budget: float, rates: list[float], as_of: date, start: da
                   remaining: float | None = None) -> pd.DataFrame:
     """적립률만 바꿔 소진 예상일 비교. 이미 쓴 예산도 그 적립률로 다시 계산한다(remaining을 주면 고정)."""
     out = []
+    s = daily_totals(con)
     for r in sorted(set(rates)):
-        res = calculate(con, budget, r, as_of, start, remaining)
+        res = calculate(con, budget, r, as_of, start, remaining, series=s)
         d = res.dates.get("보통")
         if res.already:
-            out.append({"적립률": f"{r * 100:g}%", "소진 예상일": f"이미 소진({res.already:%y.%m.%d})",
+            out.append({"적립률": f"{r * 100:g}%", "소진 예상일": f"이미 소진({res.already:%Y.%m.%d})",
                         "남은 일수": 0, "범위": "-"})
             continue
         rng = "-"
         if res.has_range and res.dates.get("빠름") and res.dates.get("느림"):
             a, b = res.dates["빠름"], res.dates["느림"]
-            rng = f"{a:%y.%m.%d}" if a == b else f"{a:%y.%m.%d}~{b:%y.%m.%d}"
+            rng = f"{a:%m.%d}" if a == b else f"{a:%m.%d}~{b:%m.%d}" if a.year == b.year else f"{a:%y.%m.%d}~{b:%y.%m.%d}"
         out.append({"적립률": f"{r * 100:g}%",
-                    "소진 예상일": d.strftime("%y.%m.%d") if d else "2년 안 소진 안 됨",
+                    "소진 예상일": d.strftime("%Y.%m.%d") if d else "2년 안 소진 안 됨",
                     "남은 일수": (d - as_of).days if d else None,
                     "범위": rng})
     return pd.DataFrame(out)

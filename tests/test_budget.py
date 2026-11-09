@@ -64,3 +64,9 @@ def test_budget_word_report(con):
     doc = Document(io.BytesIO(budget_docx(r, t, B.policy_events())))
     text = "\n".join(p.text for p in doc.paragraphs)
     assert len(doc.inline_shapes) == 1 and "넣지 않은 것" in text and len(doc.tables) == 1
+
+
+@pytest.mark.parametrize("budget, rate", [(0, 0.1), (-1e8, 0.1), (154e8, 0), (154e8, 1.5)])
+def test_calculate_rejects_bad_inputs(con, budget, rate):
+    with pytest.raises(ValueError):
+        B.calculate(con, budget, rate, date(2024, 6, 30))

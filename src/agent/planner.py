@@ -66,7 +66,7 @@ def _check(con, run: AgentRun, res: tools.ToolResult, ctx: dict) -> tools.ToolRe
                 return again
     if res.name in ("compare_with_card", "check_daily") and res.local is not None:
         sres = res.local
-        if res.ai_view.get("후보 수", 0) == 0 and not sres.skipped and not ctx.get("_relaxed"):
+        if res.ai_view.get("후보 수", 0) == 0 and not sres.skipped:
             cfg = tools.relaxed(load_config())
             again = tools.run_tool(con, res.name, {}, **{**ctx, "cfg": cfg})
             run.steps.append(Step("확인 대상이 0건이라 기준을 한 단계 낮춰 다시 찾습니다.", res.name, {}, again.summary))
@@ -120,16 +120,17 @@ def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
                          "이용자별 업종 소비 질문이라 공개 실데이터(허브 카드)로 업종별 보고서를 만듭니다.")]
             return [("make_report", {"kind": "hub_users", "area": biz},
                      "도민·도외 내국인·외국인 질문이라 공개 실데이터(허브 카드)로 이용자 구성 보고서를 만듭니다.")]
+    where = {"area": area} if area else {}
+    at = f"'{area}' " if area else "제주 전체 "
     if any(k in q for k in ("시장",)):
-        return [("make_report", {"kind": "market", **period}, "전통시장 질문이라 전통시장 보고서를 만듭니다.")]
+        return [("make_report", {"kind": "market", **where, **period}, f"전통시장 질문이라 {at}전통시장 현황을 만듭니다.")]
     if any(k in q for k in ("배달", "먹깨비")):
-        return [("make_report", {"kind": "delivery", **period}, "배달앱 질문이라 공공배달앱 보고서를 만듭니다.")]
+        return [("make_report", {"kind": "delivery", **where, **period}, f"배달앱 질문이라 {at}공공배달앱 현황을 만듭니다.")]
     if any(k in q for k in ("동지역", "읍면", "도농", "읍·면")):
-        return [("make_report", {"kind": "urban_rural", **period}, "동·읍·면 비교 보고서를 만듭니다.")]
+        return [("make_report", {"kind": "urban_rural", **period}, "제주 전체 동·읍·면 비교 현황을 만듭니다.")]
     if area or any(k in q for k in ("업종", "현황", "보고서")):
-        a = area or (areas[0] if areas else None)
-        why = f"'{a}'이(가) 질문에 있어" if area else f"동네 이름이 없어 결제액 1위 '{a}'로"
-        return [("make_report", {"kind": "area", "area": a, **period}, f"{why} 동네별 현황 보고서를 만듭니다.")]
+        why = f"'{area}'이(가) 질문에 있어" if area else "동네 이름이 없어 제주 전체로"
+        return [("make_report", {"kind": "area", **where, **period}, f"{why} 업종별 현황을 만듭니다.")]
     return [("data_summary", {}, "어떤 기능인지 분명하지 않아 데이터 요약부터 보여 드립니다.")]
 
 
@@ -225,7 +226,7 @@ def run_ai(con, q: str, ctx: dict, log_path: Path | None = None) -> AgentRun:
 def ask(con, q: str, *, db_path=None, log_path: Path | None = None, use_ai: bool = True) -> AgentRun:
     """질문 하나를 처리한다. AI 모드가 안 되면 기본 모드로 자동 전환."""
     q = (q or "").strip()
-    ctx = {"db_path": db_path}
+    ctx = {"db_path": db_path, "cache": {}}    # cache: 한 질문 안에서 같은 계산을 다시 하지 않게
     if use_ai and llm.available():
         try:
             return run_ai(con, q, ctx, log_path)

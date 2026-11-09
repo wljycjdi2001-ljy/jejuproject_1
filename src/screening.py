@@ -162,11 +162,13 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
         card, pp = channel_shift(con, emds, bizs, s, e)
         reason = (f"탐나는전 평소 대비 {r.lc_x:.1f}배, 일반 카드 {r.bc_x:.1f}배, "
                   f"관광객 소비 {r.tour_x:.1f}배")
+        chips = [f"탐나는전 {r.lc_x:.1f}배", f"일반 카드 {r.bc_x:.1f}배", f"관광객 소비 {r.tour_x:.1f}배"]
         if pp >= pp_cut:
             reason += f", {card} 결제 비중 {pp:+.0f}%p"
+            chips.append(f"{card} 결제 비중 {pp:+.0f}%p")
         biz_label = ", ".join(bizs) if bizs else r.biz_nm   # 이용자에게 익숙한 탐나는전 업종명
         rows.append({"구분": "일반 카드와 비교", "읍면동": r.bjd, "업종": biz_label,
-                     "기간": f"{r.ym[:4]}.{r.ym[4:]}", "이유": reason, "점수": round(float(r.rz), 1),
+                     "기간": f"{r.ym[:4]}.{r.ym[4:]}", "이유": reason, "근거": chips, "점수": round(float(r.rz), 1),
                      "q_emds": emds, "q_bizs": bizs, "q_zip": None, "q_start": s, "q_end": e})
 
     if n_days < k_d + 3:
@@ -184,14 +186,16 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
             parts.append(f"건당 단가 평소 대비 최대 {r.max_unit:.1f}배")
         if pp >= pp_cut:
             parts.append(f"{card} 결제 비중 {pp:+.0f}%p")
-        parts.append(f"이상한 날 {r.n_days}일 · 일반 카드 비교 불가 업종")
+        parts.insert(0, f"평소와 다른 날 {r.n_days}일")
+        chips = [p.replace("평소 대비 ", "") for p in parts]
+        parts.append("일반 카드 비교 불가 업종")
         rows.append({"구분": "일별 이상", "읍면동": r.emd, "업종": r.biz_nm,
                      "기간": f"{pd.Timestamp(r.start):%Y.%m.%d}~{pd.Timestamp(r.end):%m.%d}",
-                     "이유": ", ".join(parts), "점수": float(r.n_days),
+                     "이유": ", ".join(parts), "근거": chips, "점수": float(r.n_days),
                      "q_emds": [r.emd], "q_bizs": [r.biz_nm], "q_zip": r.zip_code,
                      "q_start": str(pd.Timestamp(r.start).date()), "q_end": str(pd.Timestamp(r.end).date())})
 
-    cand = pd.DataFrame(rows, columns=["구분", "읍면동", "업종", "기간", "이유", "점수",
+    cand = pd.DataFrame(rows, columns=["구분", "읍면동", "업종", "기간", "이유", "근거", "점수",
                                        "q_emds", "q_bizs", "q_zip", "q_start", "q_end"])
     limit = int(cfg["checker"]["max_candidates"])
     if len(cand) > limit:   # 점수 척도가 종류마다 달라 종류별로 상위 절반씩 남긴다
@@ -203,5 +207,5 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
         "읍면동": explained["bjd"], "업종": explained["biz_nm"],
         "기간": explained["ym"].str[:4] + "." + explained["ym"].str[4:],
         "이유": [f"탐나는전 {a:.1f}배, 관광객 소비 {t:.1f}배 — 관광 수요로 설명 가능"
-               for a, t in zip(explained["lc_x"], explained["tour_x"])]})
+               for a, t in zip(explained["lc_x"], explained["tour_x"], strict=True)]})
     return ScreeningResult(cand.reset_index(drop=True), exp.reset_index(drop=True), steps, skipped)
