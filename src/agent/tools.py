@@ -15,7 +15,7 @@ from typing import Any
 
 import pandas as pd
 
-from .. import budget, reports, screening
+from .. import budget, public_data, reports, screening
 from ..export_guard import is_masked, suppress
 from .sql_guard import QueryRejected, QueryTimeout, SqlGuard
 
@@ -103,9 +103,12 @@ def query_data(con, sql: str = "", **_) -> ToolResult:
     try:
         qr = guard.run(sql)
     except (QueryRejected, QueryTimeout) as e:
-        return ToolResult("query_data", {"sql": sql}, False, f"조회 거부: {e}", {"오류": str(e)})
-    except Exception as e:  # noqa: BLE001 — SQL 문법 오류 등은 AI에게 돌려줘 1회 고치게 한다
-        return ToolResult("query_data", {"sql": sql}, False, f"조회 오류: {str(e)[:120]}", {"오류": str(e)[:300]})
+        return ToolResult("query_data", {"sql": sql}, False, f"조회 거부: {e}", {"오류": "허용되지 않는 조회"})
+    except Exception as e:  # noqa: BLE001
+        # 오류 원문에는 데이터 값(예: 합계)이 섞일 수 있으므로 AI에는 오류 종류만 보낸다. 원문은 화면 기록에만.
+        kind = {"ParserException": "SQL 문법 오류", "BinderException": "없는 표·컬럼",
+                "ConversionException": "형변환 오류", "CatalogException": "없는 표·컬럼"}.get(type(e).__name__, "실행 오류")
+        return ToolResult("query_data", {"sql": sql}, False, f"조회 오류({kind}): {str(e)[:120]}", {"오류": kind})
     df = qr.df
     cnt_cols = [c for c in df.columns if c.lower() in ("cnt", "use_cnt", "건수")]
     shown = suppress(df, cnt_cols)[0] if cnt_cols else df
@@ -115,7 +118,7 @@ def query_data(con, sql: str = "", **_) -> ToolResult:
 
 def make_report(con, kind: str = "market", area: str | None = None, start: str | None = None,
                 end: str | None = None, **_) -> ToolResult:
-    if kind not in reports.REPORTS:
+    if kind not in reports.REPORTS or (kind in reports.HUB_KINDS and not public_data.available()):
         kind = "market"
     ms = reports.months(con, kind)
     if kind in reports.HUB_KINDS and area and area not in reports.areas(con, kind):
@@ -179,6 +182,7 @@ def budget_calc(con, budget_eok: float = 154.0, rate_pct: float = 10.0, as_of: s
             "소진 예상일": {k: (v.isoformat() if v else None) for k, v in rb.dates.items()},
             "작년 대비 결제 증감 배수": round(rb.growth["보통"], 3),
             "실제 소진일(데이터)": rb.actual_date.isoformat() if rb.actual_date else None,
+            "기준일 전에 이미 소진된 날": rb.already.isoformat() if rb.already else None,
             "적립률별 소진 예상일": cmp_df[["적립률", "소진 예상일", "남은 일수"]].to_dict("records")}
     return ToolResult("budget_calc", {"budget_eok": budget_eok, "rate_pct": rate_pct, "as_of": str(a)}, True,
                       f"{a} 기준 소진 예상 {budget.fmt_date(rb.dates.get('보통'))}", view, (rb, cmp_df))

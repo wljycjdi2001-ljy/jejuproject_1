@@ -26,8 +26,19 @@ def test_lower_rate_runs_out_later(con):
 
 
 def test_short_history_gives_single_scenario(con):
-    r = B.calculate(con, 154e8, 0.10, date(2023, 12, 31), date(2024, 1, 1))
-    assert not r.has_range and r.notes
+    r = B.calculate(con, 154e8, 0.10, date(2023, 12, 31), date(2023, 1, 1))
+    assert not r.has_range and any("1년이 안 되어" in n for n in r.notes)
+
+
+def test_start_after_as_of_is_rejected(con):
+    with pytest.raises(ValueError):
+        B.calculate(con, 154e8, 0.10, date(2024, 6, 30), date(2024, 7, 1))
+
+
+def test_already_depleted_before_as_of(con):
+    r = B.calculate(con, 10e8, 0.10, date(2024, 6, 30), date(2024, 1, 1))
+    assert r.already and r.already < date(2024, 6, 30)
+    assert "이미 예산을 다 썼습니다" in B.summary_lines(r)[0]
 
 
 def test_as_of_outside_data_is_rejected(con):

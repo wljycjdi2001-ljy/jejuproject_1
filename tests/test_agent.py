@@ -57,7 +57,12 @@ def test_ai_view_has_no_simple_totals(con):
 def test_verifier_flags_invented_numbers():
     views = [{"비중%": 21.6, "전월 대비": 148.9, "날짜": "2024-12-09"}]
     assert verifier.check("일반한식 비중 21.6%, 전월 대비 +148.9%, 2024-12-09 소진", views) == []
-    assert verifier.check("비중은 35.2%입니다", views) == [35.2]
+    assert verifier.check("비중은 35.2%입니다", views) == ["35.2%"]
+    # 지어낸 날짜·작은 비율·배수·개수도 잡는다 (점검에서 발견된 구멍)
+    assert verifier.check("소진 예상일은 2024.11.03입니다", views)
+    assert verifier.check("비중 12%입니다", views) == ["12%"]
+    assert verifier.check("평소 대비 1.4배", [{"배수": 2.5}]) == ["1.4배"]
+    assert verifier.check("2024-12-09에 소진, 24.12.09", views) == []
 
 
 class FakeGemini:
@@ -111,3 +116,11 @@ def test_query_tool_is_read_only(con, data_dir):
     assert not bad.ok
     ok = tools.run_tool(con, "query_data", {"sql": "SELECT emd, SUM(cnt) cnt FROM vw_lc_daily GROUP BY emd"}, db_path=db)
     assert ok.ok and set(ok.ai_view) == {"행 수", "컬럼"}          # AI에는 행 수·컬럼 이름만
+
+
+def test_sql_error_text_never_reaches_ai(con, data_dir):
+    """오류 원문에 섞인 합계가 AI로 가면 안 된다 (형변환 오류에 값이 찍히는 경로)."""
+    res = tools.run_tool(con, "query_data",
+                         {"sql": "SELECT CAST(CAST(SUM(amount) AS VARCHAR)||'x' AS INTEGER) FROM vw_lc_daily"})
+    assert not res.ok and set(res.ai_view) == {"오류"}
+    assert not any(ch.isdigit() for ch in res.ai_view["오류"])        # 숫자(합계)가 한 글자도 없어야 함

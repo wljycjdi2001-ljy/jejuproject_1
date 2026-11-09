@@ -56,7 +56,7 @@ def _check(con, run: AgentRun, res: tools.ToolResult, ctx: dict) -> tools.ToolRe
     if res.name == "make_report" and res.local is not None:
         masked = res.ai_view.get("가린 칸 비율", 0)
         if (not res.ok or masked > 0.3) and res.args.get("start"):
-            ms = reports.months(con)
+            ms = reports.months(con, res.args.get("kind"))
             wider = dict(res.args, start=ms[0])
             if wider["start"] != res.args["start"]:
                 again = tools.run_tool(con, "make_report", wider, **ctx)

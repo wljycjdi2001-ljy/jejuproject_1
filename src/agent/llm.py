@@ -34,7 +34,7 @@ def _env(name: str) -> str | None:
         return v
     env = ROOT / ".env"
     if env.exists():
-        for line in env.read_text(encoding="utf-8").splitlines():
+        for line in env.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
             if line.startswith(f"{name}="):
                 return line.split("=", 1)[1].strip().strip('"').strip("'") or None

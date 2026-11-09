@@ -42,6 +42,7 @@ class BudgetResult:
     actual_date: date | None = None      # 데이터로 본 실제 소진일 (기준일 뒤 데이터가 있을 때)
     actual_reached_end: bool = False     # 데이터 끝까지 소진되지 않았는지
     notes: list[str] = field(default_factory=list)
+    already: date | None = None          # 기준일 전에 이미 예산을 다 쓴 날(데이터 기준)
 
     @property
     def has_range(self) -> bool:
@@ -102,6 +103,14 @@ def _forecast(hist: pd.Series, days: int) -> tuple[pd.DatetimeIndex, np.ndarray,
     return idx, base, k
 
 
+def _longest_zero_run(s: pd.Series) -> int:
+    best = cur = 0
+    for v in (s.values == 0):
+        cur = cur + 1 if v else 0
+        best = max(best, cur)
+    return best
+
+
 def _depletion(idx, daily_use: np.ndarray, remaining: float) -> tuple[date | None, np.ndarray]:
     left = remaining - np.nancumsum(daily_use)
     hit = np.where(left <= 0)[0]
@@ -116,19 +125,52 @@ def calculate(con, budget: float, rate: float, as_of: date, start: date | None =
     if as_of_ts < s.index[0] or as_of_ts > s.index[-1]:
         raise ValueError(f"기준일은 데이터 기간({s.index[0]:%Y-%m-%d}~{s.index[-1]:%Y-%m-%d}) 안이어야 합니다.")
     start = start or date(as_of.year, 1, 1)
+    if start > as_of:
+        raise ValueError("적립 시작일이 기준일보다 늦습니다. 시작일을 기준일 이전으로 넣어 주세요.")
     notes = []
     if pd.Timestamp(start) < s.index[0]:
         notes.append(f"적립 시작일이 데이터 시작({s.index[0]:%Y-%m-%d})보다 앞서, 그 사이 사용액은 0으로 계산했습니다.")
-    used = float(s[pd.Timestamp(start):as_of_ts].sum() * rate)
+    spent = s[pd.Timestamp(start):as_of_ts] * rate
+    used = float(spent.sum())
+    manual = remaining is not None
     if remaining is None:
         remaining = budget - used
     hist = s[:as_of_ts]
-    growth = _growth(hist)
-    if len(growth) == 1:
-        notes.append("기준일까지 데이터가 1년 남짓보다 짧아 작년 대비 증감을 알 수 없습니다. "
-                     "작년 흐름이 그대로 이어진다고 보고 '보통'만 계산했습니다.")
+    gap = _longest_zero_run(hist)
+    if gap >= 7:
+        notes.append(f"데이터에 결제가 0인 날이 {gap}일 연속된 구간이 있습니다(빠진 달일 수 있음). "
+                     "그 구간은 결제 0으로 계산되어 소진일이 실제보다 늦게 나올 수 있습니다.")
 
-    idx, base, k = _forecast(hist, horizon)
+    if remaining <= 0:      # 기준일 전에 이미 다 씀
+        if manual:
+            already = as_of
+        else:
+            cum = spent.cumsum()
+            hit = cum[cum >= budget]
+            already = hit.index[0].date() if len(hit) else as_of
+        curve = pd.DataFrame({"d": spent.index, "구분": "실제(데이터)",
+                              "남은 예산(억 원)": (budget - spent.cumsum()).values / 1e8})
+        curve = curve[curve["남은 예산(억 원)"].shift(1, fill_value=1) > 0]
+        notes.append("기준일 전에 이미 예산을 다 써서 앞으로의 소진일은 계산하지 않았습니다.")
+        return BudgetResult(start, as_of, budget, used, remaining, rate, {"보통": 1.0}, {"보통": already},
+                            curve, None, False, notes, already)
+
+    growth = _growth(hist)
+    short = (hist.index[-1] - hist.index[0]).days < 364
+    if short:
+        notes.append("기준일까지 데이터가 1년이 안 되어, 최근 4주의 같은 요일 평균이 앞으로도 이어진다고 보고 "
+                     "'보통'만 계산했습니다(계절·명절 변화는 반영되지 않음).")
+    elif len(growth) == 1:
+        notes.append("작년 대비 증감을 계산할 만큼 데이터가 길지 않아, 작년 같은 시기 흐름이 그대로 이어진다고 보고 "
+                     "'보통'만 계산했습니다.")
+
+    if short:
+        idx = pd.date_range(hist.index[-1] + pd.Timedelta(days=1), periods=horizon, freq="D")
+        recent = hist[-28:]
+        by_dow = recent.groupby(recent.index.day_of_week).mean()
+        base, k = np.array([by_dow.get(t.day_of_week, recent.mean()) for t in idx]), np.zeros(horizon)
+    else:
+        idx, base, k = _forecast(hist, horizon)
     rows, dates = [], {}
     for name in [n for n in SCENARIOS if n in growth]:
         use = base * np.power(growth[name], k) * rate
@@ -158,6 +200,10 @@ def compare_rates(con, budget: float, rates: list[float], as_of: date, start: da
     for r in sorted(set(rates)):
         res = calculate(con, budget, r, as_of, start, remaining)
         d = res.dates.get("보통")
+        if res.already:
+            out.append({"적립률": f"{r * 100:g}%", "소진 예상일": f"이미 소진({res.already:%y.%m.%d})",
+                        "남은 일수": 0, "범위": "-"})
+            continue
         rng = "-"
         if res.has_range and res.dates.get("빠름") and res.dates.get("느림"):
             a, b = res.dates["빠름"], res.dates["느림"]
@@ -174,6 +220,10 @@ def fmt_date(d: date | None) -> str:
 
 
 def summary_lines(r: BudgetResult) -> list[str]:
+    if r.already:
+        return [f"{r.as_of:%Y.%m.%d} 기준으로 이미 예산을 다 썼습니다: 총 {r.budget / 1e8:,.1f}억 원을 "
+                f"데이터상 {fmt_date(r.already)}에 넘었습니다(적립률 {r.rate * 100:g}%, 사용 {r.used / 1e8:,.1f}억 원).",
+                "예산이나 적립 시작일이 맞는지 확인해 주세요."]
     out = [f"{r.as_of:%Y.%m.%d} 기준 남은 예산은 약 {r.remaining / 1e8:,.1f}억 원입니다 "
            f"(총 {r.budget / 1e8:,.0f}억 원 중 {r.used / 1e8:,.1f}억 원 사용, 적립률 {r.rate * 100:g}%)."]
     if r.has_range and r.dates.get("빠름") != r.dates.get("느림"):
@@ -196,6 +246,8 @@ def summary_lines(r: BudgetResult) -> list[str]:
 
 
 def range_text(r: BudgetResult) -> str:
+    if r.already:
+        return "기준일 전에 이미 소진"
     if not r.has_range:
         return "작년 흐름 그대로 가정 (범위 계산 불가)"
     a, b = r.dates.get("빠름"), r.dates.get("느림")

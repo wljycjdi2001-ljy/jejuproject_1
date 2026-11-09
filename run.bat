@@ -17,12 +17,15 @@ if not defined PY (
 )
 
 REM ---- 2. 가상환경과 패키지 (설치가 끝까지 성공해야 표시 파일을 남김) ----
-if not exist ".venv\installed.ok" (
-  echo 처음 실행: 필요한 프로그램을 설치합니다. 몇 분 걸릴 수 있습니다...
+REM 설치 목록(requirements.txt)이 바뀌었으면 다시 설치한다
+set NEED_INSTALL=1
+if exist ".venv\installed.req" fc /b requirements.txt ".venv\installed.req" >nul 2>&1 && set NEED_INSTALL=0
+if "%NEED_INSTALL%"=="1" (
+  echo 필요한 프로그램을 설치합니다. 처음에는 몇 분 걸릴 수 있습니다...
   if not exist ".venv\Scripts\python.exe" %PY% -m venv .venv || goto :fail
   ".venv\Scripts\python.exe" -m pip install --upgrade pip -q || goto :fail
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt -q || goto :fail
-  echo ok> ".venv\installed.ok"
+  copy /y requirements.txt ".venv\installed.req" >nul
 )
 
 REM ---- 3. 시험용 데이터 준비 (처음 한 번) ----

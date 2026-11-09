@@ -26,6 +26,12 @@ from src.session import CleanupError, new_session, purge_all
 st.set_page_config(page_title="TamnaWatch", page_icon="📊", layout="wide",
                    initial_sidebar_state="collapsed")
 
+# 화면(메뉴)을 옮겨도 조건 칸 값이 기본값으로 돌아가지 않게 붙잡아 둔다
+# (Streamlit은 그려지지 않은 위젯의 값을 지우므로, 매 실행 맨 앞에서 다시 넣어 준다)
+for _k in [k for k in st.session_state
+           if k in ("r_kind", "b_total", "b_rate", "b_asof", "b_start") or str(k).startswith("r_area_")]:
+    st.session_state[_k] = st.session_state[_k]
+
 HOME, REPORT, SCREEN, BUDGET = "🏠 한눈에 보기", "📝 현황 보고서", "🔎 급증 구역 확인", "⏱️ 예산 소진 계산"
 PAGES = [HOME, REPORT, SCREEN, BUDGET]
 RESULT_KEYS = ("con", "report", "screen", "budget", "agent_run", "pending_page", "hub_only", "ai_down", "b_total", "b_rate", "b_asof", "b_start", "demo", "r_kind", "r_area", "period_value", "feature")
@@ -170,8 +176,11 @@ def _quick_report(kind, area=None):
     st.session_state.r_kind = kind
     if area:
         st.session_state[f"r_area_{kind}"] = area
-    start, end = st.session_state.get("period_value") or _default_period(ms)
-    st.session_state.report = reports.build_report(_con(), kind, start, end, area)
+    pv = st.session_state.get("period_value")
+    if not pv or pv[0] not in ms or pv[1] not in ms:      # 공개 데이터 보고서에서 고른 기간이면 쓰지 않음
+        pv = _default_period(ms)
+        st.session_state.period_value = pv
+    st.session_state.report = reports.build_report(_con(), kind, pv[0], pv[1], area)
 
 
 def _quick_screen():
@@ -334,7 +343,7 @@ def page_report(hub_only: bool = False):
                           color="구분", color_discrete_map=cmap, title="구분별 결제 비중 (기간 전체)")
             fig2.update_traces(texttemplate="%{text:.1f}%", textposition="outside", cliponaxis=False)
             fig2 = _base(fig2, 380, legend=False)
-            fig2.update_xaxes(visible=False)
+            fig2.update_xaxes(visible=False, range=[0, float(ps["비중(%)"].max()) * 1.25])   # 값 글자가 잘리지 않게 여유
             fig2.update_yaxes(type="category", categoryorder="total ascending")
             st.plotly_chart(fig2, use_container_width=True, config={"displayModeBar": False})
 
@@ -639,9 +648,9 @@ def page_budget():
                 st.session_state.b_asof = default_as_of
             st.session_state.setdefault("b_asof", default_as_of)
             st.session_state.setdefault("b_start", date(st.session_state.b_asof.year, 1, 1))
-            total = st.number_input("총 적립 예산 (억 원)", min_value=1.0, step=1.0, key="b_total",
+            total = st.number_input("총 적립 예산 (억 원)", min_value=0.1, step=1.0, key="b_total",
                                     help="2024년 보도 기준 연간 154억 원")
-            rate = st.number_input("적립률 (%)", min_value=1.0, max_value=30.0, step=1.0, key="b_rate")
+            rate = st.number_input("적립률 (%)", min_value=0.1, max_value=100.0, step=1.0, key="b_rate")
             as_of = st.date_input("기준일", min_value=d_min, max_value=d_max, key="b_asof",
                                   help="이 날까지의 데이터만 써서 계산합니다")
             start = st.date_input("적립 시작일", key="b_start",
@@ -668,7 +677,8 @@ def page_budget():
         k1, k2, k3 = st.columns(3)
         _card(k1, f"{rb.as_of:%y.%m.%d} 기준 남은 예산", f"{rb.remaining / 1e8:,.1f}억 원",
               f"총 {rb.budget / 1e8:,.0f}억 원 중 {rb.used / 1e8:,.1f}억 원 사용")
-        _card(k2, "소진 예상일", budget.fmt_date(rb.dates.get("보통")), budget.range_text(rb))
+        _card(k2, "이미 소진된 날" if rb.already else "소진 예상일", budget.fmt_date(rb.dates.get("보통")),
+              budget.range_text(rb))
         if rb.actual_date:
             diff = (rb.dates["보통"] - rb.actual_date).days if rb.dates.get("보통") else None
             tag = "시연 — 시험용 데이터" if st.session_state.get("demo") else "검증"
