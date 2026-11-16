@@ -35,14 +35,14 @@ def test_01_small_count_area_not_sent_to_ai():
     assert "A동" not in view and "B동" in view
 
 
-def test_01_screening_reasons_not_sent_to_ai(con):
-    """일별 후보(우편번호 단위)의 배수·결제 채널은 AI용 결과에 없다. 읍면동·업종·달만."""
+def test_01_screening_names_not_sent_to_ai(con):
+    """확인 필요 구역은 AI에 '수'만 간다(구역 이름·배수·결제 채널은 센터 안 화면 전용, 종합 보고서와 같은 기준)."""
     for name in ("compare_with_card", "check_daily"):
-        view = tools.ai_safe(tools.run_tool(con, name, {}).ai_view)
-        for cand in view["후보"]:
-            assert set(cand) == {"읍면동", "업종", "달"}
-        text = json.dumps(view["후보"], ensure_ascii=False)       # 후보 목록에는 배수·결제 채널이 없다
-        assert "배" not in text and "%p" not in text and "카드" not in text
+        res = tools.run_tool(con, name, {})
+        view = json.dumps(tools.ai_safe(res.ai_view), ensure_ascii=False)
+        assert "후보" not in tools.ai_safe(res.ai_view) and "후보 수" in view
+        for emd in res.local.candidates["읍면동"]:
+            assert emd not in view
 
 
 @pytest.mark.parametrize("name, args", [
@@ -446,3 +446,32 @@ def test_round4_planner(con):
                                "소비활동 현황 보여줘", "매출변동 업종 현황", "배달앱 이용 추이 보여주면"])
 def test_everyday_words_are_not_area_names(con, q):
     assert "area" not in planner.plan_basic(con, q)[0][1]
+
+
+# ---------------------------------------------------------------------------
+# 11/16 기획서 대조: 확인 필요 구역 이름은 AI에 보내지 않고 화면에서만 덧붙인다
+def test_ai_answer_shows_area_names_locally(con, monkeypatch):
+    from types import SimpleNamespace
+
+    from google.genai import types as t
+
+    from src.agent import llm
+
+    class Fake:
+        types, calls = t, 0
+
+        def declarations(self, specs):
+            return []
+
+        def generate(self, contents, system, tools=None, force_text=False):
+            self.calls += 1
+            if self.calls == 1:
+                fc = t.FunctionCall(name="compare_with_card", args={})
+                return SimpleNamespace(function_calls=[fc], text=None, candidates=[
+                    SimpleNamespace(content=t.Content(role="model", parts=[t.Part(function_call=fc)]))])
+            return SimpleNamespace(function_calls=None, text="- 확인이 필요한 구역을 찾았습니다.", candidates=[])
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "Gemini", lambda log_path=None: Fake())
+    run = planner.ask(con, "확인이 필요한 구역 찾아줘")
+    names = list(run.results["compare_with_card"].local.candidates["읍면동"])
+    assert any(n in " ".join(run.answer) for n in names) and any(a.startswith("🔒") for a in run.answer)

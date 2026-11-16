@@ -213,6 +213,26 @@ HUB_SPECS = {"make_report": {
                "end": ("string", "끝 월 YYYYMM")}}}
 
 
+def _screen_lines(run: AgentRun) -> list[str]:
+    """확인 필요 구역 문장. 구역 이름은 화면(로컬) 결과에서만 가져온다 — 외부 AI에는 보내지 않는다."""
+    out = []
+    for name, kind, label in (("compare_with_card", "일반 카드와 비교", "일반 카드와 비교"),
+                              ("check_daily", "일별 이상", "일별 이상 확인")):
+        res = run.results.get(name)
+        if res is None or res.local is None:
+            continue
+        sres = res.local
+        c = sres.candidates[sres.candidates["구분"] == kind]
+        if sres.skipped:
+            out += [f"{label}: 판단 불가 — {m}" for m in sres.skipped]
+        elif c.empty:
+            out.append(f"{label}: 확인이 필요한 구역이 없습니다.")
+        else:
+            names = ", ".join(f"{x.읍면동} {x.업종}({x.기간[:7]})" for x in c.head(4).itertuples())
+            out.append(f"{label}: 확인이 필요한 구역 {len(c)}곳 — {names}")
+    return out
+
+
 def _template_answer(run: AgentRun) -> list[str]:
     out: list[str] = []
     r = run.results
@@ -221,17 +241,7 @@ def _template_answer(run: AgentRun) -> list[str]:
         rep = r["make_report"].local
         tag = "[공개 실데이터] " if rep.kind in reports.HUB_KINDS else ""
         out += [tag + b for b in rep.bullets]
-    for name in ("compare_with_card", "check_daily"):
-        if name in r and r[name].local is not None:
-            v = r[name].ai_view
-            label = "일반 카드와 비교" if name == "compare_with_card" else "일별 이상 확인"
-            if v["판단 불가"]:
-                out += [f"{label}: 판단 불가 — {m}" for m in v["판단 불가"]]
-            elif v["후보 수"] == 0:
-                out.append(f"{label}: 확인이 필요한 구역이 없습니다.")
-            else:
-                names = ", ".join(f"{c['읍면동']} {c['업종']}({c['달']})" for c in v["후보"][:4])
-                out.append(f"{label}: 확인이 필요한 구역 {v['후보 수']}곳 — {names}")
+    out += _screen_lines(run)
     if "budget_calc" in r and r["budget_calc"].local is not None:
         out += budget.summary_lines(r["budget_calc"].local[0])
     if "data_summary" in r and r["data_summary"].ok:
@@ -338,7 +348,9 @@ def run_ai(con, q: str, ctx: dict, log_path: Path | None = None, hub: bool = Fal
         mr = run.results.get("make_report")
         if not hub and mr is not None and mr.ok and mr.args.get("kind") in reports.HUB_KINDS:
             lines = [f"[공개 실데이터] {ln}" for ln in lines]       # 올린 탐나는전 자료와 헷갈리지 않게
-        run.answer = [f"⚠️ {f}" for f in failed] + lines     # 도구가 실패했으면 그 이유를 먼저 보여 준다
+        local = [f"🔒 {ln} (구역 이름은 외부 AI에 보내지 않고 이 화면에서만 보여 줍니다)" if i == 0 else f"🔒 {ln}"
+                 for i, ln in enumerate(_screen_lines(run))]
+        run.answer = [f"⚠️ {f}" for f in failed] + lines + local     # 도구가 실패했으면 그 이유를 먼저 보여 준다
         run.steps.append(Step("답변 속 숫자를 도구 결과와 대조했습니다: 모두 일치."))
     return run
 

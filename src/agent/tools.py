@@ -168,13 +168,12 @@ def _screen(con, cfg=None, cache: dict | None = None) -> screening.ScreeningResu
 
 
 def _screen_view(res: screening.ScreeningResult, kind: str) -> dict:
-    """AI에는 후보 수와 읍면동·업종·달만. 고른 이유(우편번호 단위 배수·결제 채널)는 센터 안 화면 전용."""
+    """AI에는 후보 '수'와 고른 기준만. 구역 이름·고른 이유는 센터 안 화면 전용(종합 보고서와 같은 기준)."""
     c = res.candidates[res.candidates["구분"] == kind]
     cfg = screening.load_config()
     rule = (f"일반 카드에 없는 업종에서 평소와 다른 날이 {screening.MIN_DAYS}일 이상" if kind == "일별 이상" else
             f"탐나는전이 평소의 {cfg['compare_with_card'].get('min_lc_ratio', 1.5)}배 이상이고 일반 카드보다 유독 늘어남")
     return {"고른 기준": rule, "후보 수": len(c),
-            "후보": [{"읍면동": r.읍면동, "업종": r.업종, "달": r.기간[:7]} for r in c.head(10).itertuples()],
             "판단 불가": res.skipped,
             "관광 수요로 설명된 구역 수": len(res.explained)}
 
