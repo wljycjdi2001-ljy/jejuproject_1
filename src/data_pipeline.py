@@ -129,8 +129,17 @@ def _load(con, table: str, files: list[Path], types, required, derived) -> None:
     missing = [c for c in required if c not in cols]
     if missing:
         raise SchemaError(f"{table}: 필수 컬럼이 없습니다 → {missing}")
-    # 같은 달을 두 번 올려도 중복되지 않도록 DISTINCT
-    con.execute(f"CREATE TABLE {table} AS SELECT DISTINCT {_select(cols, types, derived)} FROM {_reader(files)}")
+    # 같은 달을 두 번 올려도 중복되지 않게: '모든 파일에 있는 컬럼'이 모두 같은 행은 한 번만 넣는다.
+    #  - 선택 컬럼(시장명 등)이 어떤 파일에는 없으면 그 컬럼은 비교에서 빼고, 있는 값을 쓴다(두 번 더해지지 않게).
+    #  - 모든 파일에 있는 선택 컬럼은 비교에 넣는다(같은 날·같은 금액이라도 시장이 다르면 다른 행).
+    #  - 지역·행 수 때문에 같은 날을 여러 파일로 나눠 받아도 다른 행이므로 모두 들어간다.
+    common = set.intersection(*(set(_columns(con, [f])) for f in files))
+    key = [c for c in types if c in required or c in common or c in derived]
+    outer = ", ".join(c if c in key else f"any_value({c}) AS {c}" for c in types)
+    con.execute(f"""
+        CREATE TABLE {table} AS
+        SELECT {outer} FROM (SELECT {_select(cols, types, derived)} FROM {_reader(files)})
+        GROUP BY {", ".join(key)}""")
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +160,10 @@ def build_from_files(lc_files: list[Path], bc_files: list[Path], db_path: Path, 
         _load(con, BC_TABLE, bc_files, BC_TYPES, BC_REQUIRED, BC_DERIVED)
         _load_crosswalks(con, mapping_dir, region_xwalk)
         _create_views(con)
+        valid = con.execute("SELECT count(*) FROM vw_lc_daily").fetchone()[0]
+        if not valid:
+            raise SchemaError("탐나는전 파일에 분석할 수 있는 행이 없습니다(금액·건수가 모두 0이거나 비어 있음). "
+                              "센터 화면에서 금액(amount)·건수(cnt) 컬럼을 포함해 다시 내려받아 주세요.")
         quality = _data_quality(con, source, len(lc_files), len(bc_files))
         con.execute("CREATE TABLE meta_build (key VARCHAR, value VARCHAR)")
         con.executemany("INSERT INTO meta_build VALUES (?, ?)", [
@@ -161,8 +174,11 @@ def build_from_files(lc_files: list[Path], bc_files: list[Path], db_path: Path, 
             ("bc_files", ", ".join(p.name for p in bc_files)),
         ])
         con.execute("CHECKPOINT")
-    finally:
+    except BaseException:
         con.close()
+        tmp.unlink(missing_ok=True)          # 실패하면 만들던 파일을 남기지 않는다
+        raise
+    con.close()
     db_path.unlink(missing_ok=True)
     tmp.rename(db_path)
     return quality
@@ -266,7 +282,8 @@ def _data_quality(con, source: str, n_lc_files: int, n_bc_files: int) -> dict:
         "lc_files": n_lc_files,
         "bc_files": n_bc_files,
         "lc_rows": q(f"SELECT count(*) FROM {LC_TABLE}"),
-        "lc_excluded_rows": q(f"SELECT count(*) FROM {LC_TABLE} WHERE NOT (cnt > 0 AND amount > 0) OR cnt IS NULL"),
+        # 금액·건수가 0이거나 비어 있는(NULL) 행 — 분석 뷰(vw_lc_daily)에서 빠지는 행과 정확히 같은 조건
+        "lc_excluded_rows": q(f"SELECT count(*) FROM {LC_TABLE} WHERE NOT COALESCE(cnt > 0 AND amount > 0, FALSE)"),
         "lc_date_min": q("SELECT min(d)::VARCHAR FROM vw_lc_daily"),
         "lc_date_max": q("SELECT max(d)::VARCHAR FROM vw_lc_daily"),
         "lc_months": q("SELECT count(DISTINCT ym) FROM vw_lc_daily"),

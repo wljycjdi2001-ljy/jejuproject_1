@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from . import public_data
-from .export_guard import MASK, MASK_SECONDARY, is_masked, suppress
+from .export_guard import THRESHOLD, MASK, MASK_SECONDARY, apply_mask, grid_mask, is_masked, suppress
 
 ALL = "제주 전체"
 REPORTS = {
@@ -95,21 +95,14 @@ def _long_hub(kind: str, start: str, end: str, target: str | None) -> pd.DataFra
     """, ([top] if top else []) + params).df()
 
 
-def _long(con, kind: str, start: str, end: str, area: str | None) -> pd.DataFrame:
-    """area: 읍면동 하나로 좁힘(없거나 '제주 전체'면 전체). 탐나는전 보고서 4종 모두 같은 지역 조건을 쓴다."""
-    if kind in HUB_KINDS:
-        return _long_hub(kind, start, end, area)
-    area = None if area in (None, "", ALL) else area
-    where, params, pre = "ym BETWEEN ? AND ?", [start, end], []
-    if area:
-        where += " AND emd = ?"
-        params.append(area)
+def _grid(con, kind: str, start: str, end: str) -> pd.DataFrame:
+    """탐나는전 보고서의 '월 × 구분 × 읍면동' 칸. 지역 보고서와 제주 전체 보고서를 모두 이 격자에서 만든다."""
+    pre: list = []
     if kind == "area":
-        # 상위 업종은 기간과 상관없이 전체 기간 기준으로 고정한다. 기간마다 바뀌면 두 보고서의
+        # 상위 업종은 기간·지역과 상관없이 전체 기준으로 고정한다. 보고서마다 바뀌면 두 보고서의
         # '기타 업종' 차이로 가린 칸을 역산할 수 있다.
         top = [r[0] for r in con.execute(
-            "SELECT biz_nm FROM vw_lc_daily WHERE (? IS NULL OR emd = ?) GROUP BY biz_nm "
-            f"ORDER BY SUM(amount) DESC LIMIT {TOP_BIZ}", [area, area]).fetchall()]
+            f"SELECT biz_nm FROM vw_lc_daily GROUP BY biz_nm ORDER BY SUM(amount) DESC LIMIT {TOP_BIZ}").fetchall()]
         cat, pre = "CASE WHEN list_contains(?::VARCHAR[], biz_nm) THEN biz_nm ELSE '기타 업종' END", [top]
     elif kind == "market":
         cat = "COALESCE(NULLIF(TRIM(mrkt_nm), ''), '시장 외')"
@@ -120,9 +113,24 @@ def _long(con, kind: str, start: str, end: str, area: str | None) -> pd.DataFram
     else:
         raise ValueError(f"알 수 없는 보고서: {kind}")
     return con.execute(f"""
-        SELECT ym, {cat} AS 구분, SUM(amount) AS 결제액, SUM(cnt) AS 건수
-        FROM vw_lc_daily WHERE {where} GROUP BY ALL ORDER BY ym, 결제액 DESC
-    """, pre + params).df()
+        SELECT ym, {cat} AS 구분, COALESCE(emd, '(미상)') AS emd, SUM(amount) AS 결제액, SUM(cnt) AS 건수
+        FROM vw_lc_daily WHERE ym BETWEEN ? AND ? GROUP BY ALL ORDER BY ALL
+    """, pre + [start, end]).df()
+
+
+def _lc_report_table(con, kind: str, start: str, end: str, area: str | None):
+    """(표, 가린 칸, 1차로 가린 칸). 가림은 전체 격자 기준(grid_mask)."""
+    g = _grid(con, kind, start, end)
+    masked, primary = grid_mask(g)
+    if area:
+        df = g[g["emd"] == area].drop(columns="emd")
+    else:
+        df = g.groupby(["ym", "구분"], as_index=False)[["결제액", "건수"]].sum()
+    df = df.sort_values(["ym", "결제액"], ascending=[True, False]).reset_index(drop=True)
+    keys = [(r.ym, r.구분, area) for r in df.itertuples(index=False)]
+    m = pd.Series([k in masked for k in keys], index=df.index)
+    p = pd.Series([k in primary for k in keys], index=df.index)
+    return df, m, p
 
 
 def _applied(df: pd.DataFrame, masked: pd.Series, start: str, end: str) -> pd.DataFrame:
@@ -174,7 +182,8 @@ def _bullets(applied: pd.DataFrame, masked: pd.Series, df: pd.DataFrame,
     first = df["ym"].min()
     if first != last:
         tot = df.groupby("ym")["결제액"].sum()      # 전체 합계: 가린 칸의 합이 10 이상이라 역산 불가
-        if tot.get(first, 0) > 0:
+        n = df.groupby("ym")["건수"].sum()
+        if tot.get(first, 0) > 0 and n.get(first, 0) >= THRESHOLD and n.get(last, 0) >= THRESHOLD:
             g = (tot[last] / tot[first] - 1) * 100
             out.append(f"전체 결제액은 {_ym(first)} 대비 {_ym(last)}에 {g:+.1f}% 변했습니다.")
         share = df["결제액"] / df.groupby("ym")["결제액"].transform("sum") * 100
@@ -182,11 +191,11 @@ def _bullets(applied: pd.DataFrame, masked: pd.Series, df: pd.DataFrame,
         piv = both.pivot_table(index="구분", columns="ym", values="share")
         if first in piv and last in piv:
             diff = (piv[last] - piv[first]).dropna()
-            if not diff.empty:
+            if not diff.empty and round(diff.max(), 1) > 0:
                 up = diff.idxmax()
                 out.append(f"비중이 가장 많이 늘어난 구분은 '{up}'({diff[up]:+.1f}%p)입니다.")
     if masked.any():
-        out.append(f"10 미만이거나 역산될 수 있는 {int(masked.sum())}개 칸은 '{MASK}'·'{MASK_SECONDARY}'로 가렸습니다.")
+        out.append(f"10 미만이거나 역산될 수 있는 {int(masked.sum())}개 칸은 '{MASK}'로 가렸습니다.")
     return out
 
 
@@ -201,10 +210,15 @@ def _highlight(df, applied, masked) -> tuple[str, str, float] | None:
     return (big["ym"], big["구분"], g) if abs(g) >= 20 else None
 
 
-def _period_share(df: pd.DataFrame) -> pd.DataFrame:
+def _period_share(df: pd.DataFrame, masked: pd.Series | None = None) -> pd.DataFrame:
+    """기간 전체 비중. 표에서 한 달이라도 가린 구분은 기간 비중도 가린다(가린 칸이 비중으로 드러나지 않게)."""
     p = df.groupby("구분", as_index=False)[["결제액", "건수"]].sum()
     pm, _ = suppress(p, ["건수"], ["결제액"])
     hidden = is_masked(pm["건수"])
+    if masked is not None and masked.any():
+        hidden |= p["구분"].isin(set(df.loc[masked.values, "구분"]))
+        if hidden.sum() == 1 and (~hidden).any():          # 하나만 가리면 100%에서 빼서 드러나므로 하나 더
+            hidden.loc[p.loc[~hidden, "결제액"].idxmin()] = True
     p["비중(%)"] = (p["결제액"] / p["결제액"].sum() * 100).round(1).astype(object)
     p.loc[hidden, "비중(%)"] = MASK_SECONDARY
     # 큰 순서, '기타'류는 맨 끝
@@ -219,7 +233,11 @@ def _ym(ym: str) -> str:
 def build_report(con, kind: str, start: str, end: str, area: str | None = None) -> ReportResult:
     if start > end:
         start, end = end, start
-    df = _long(con, kind, start, end, area).reset_index(drop=True)
+    lc_area = None if area in (None, "", ALL) else area
+    if kind in HUB_KINDS:
+        df = _long_hub(kind, start, end, area).reset_index(drop=True)
+    else:
+        df, m, p = _lc_report_table(con, kind, start, end, lc_area)
     title = REPORTS[kind]
     if kind in HUB_KINDS:
         if area and not area.startswith("전체"):
@@ -229,10 +247,13 @@ def build_report(con, kind: str, start: str, end: str, area: str | None = None) 
     if df.empty:
         return ReportResult(kind, title, (start, end), df, df, ["선택한 조건에 맞는 결제가 없습니다."],
                             all_masked=True, source=public_data.SOURCE if kind in HUB_KINDS else LC_SOURCE)
-    masked_df, rep = suppress(df, ["건수"], ["결제액"], group_cols=["ym"])
+    if kind in HUB_KINDS:
+        masked_df, rep = suppress(df, ["건수"], ["결제액"], group_cols=["ym"])
+    else:
+        masked_df, rep = apply_mask(df, ["건수"], ["결제액"], m, p)
     masked = is_masked(masked_df["건수"])
     applied = _applied(df, masked, start, end)
     hl = _highlight(df, applied, masked)
     return ReportResult(kind, title, (start, end), masked_df, applied, _bullets(applied, masked, df, hl), rep.notes,
-                        all_masked=not rep.ok, period_share=_period_share(df), highlight=hl,
+                        all_masked=not rep.ok, period_share=_period_share(df, masked), highlight=hl,
                         source=public_data.SOURCE if kind in HUB_KINDS else LC_SOURCE)

@@ -13,12 +13,20 @@ from .common import md
 
 
 def _apply(run) -> None:
-    """도구 결과에 맞춰 브리핑의 조건 줄을 맞춘다(화면이 같은 결과를 다시 그리도록)."""
+    """도구 결과에 맞춰 화면의 조건 칸을 맞춘다(화면이 같은 결과를 다시 그리도록)."""
     for name, res in run.results.items():
         if res.local is None:
             continue
         a = res.args
-        if name == "make_report" and a.get("kind") in reports.LC_KINDS:    # 공개 실데이터 보고서는 답변 글로만
+        if name == "make_report" and a.get("kind") in reports.HUB_KINDS:    # 공개 실데이터 화면에서만
+            if not st.session_state.get("hub_only"):
+                continue
+            kind = a["kind"]
+            st.session_state.r_kind = kind
+            st.session_state[f"r_area_{kind}"] = a.get("area") or ("전체 업종" if kind == "hub_users" else "전체 이용자")
+            st.session_state.period_value = (a["start"], a["end"])
+            continue
+        if name == "make_report" and a.get("kind") in reports.LC_KINDS:    # 탐나는전 화면
             st.session_state.r_kind = a["kind"]
             st.session_state.f_region = a.get("area") or reports.ALL
             st.session_state.period_value = (a["start"], a["end"])
@@ -32,26 +40,33 @@ def _apply(run) -> None:
             st.session_state.b_manual = False
 
 
-def ask_box() -> None:
+def ask_box(hub: bool = False) -> None:
+    """hub=True: 업로드 없이 공개 실데이터만 볼 때."""
     ai_down = st.session_state.get("ai_down")      # 이번 작업에서 AI 연결이 실패했으면 다시 시도하지 않음
     ai_on = llm.available() and not ai_down
     mode = (f"🟢 AI 모드 ({llm.models()[0]})" if ai_on else
             "⚪ 기본 모드 (AI 연결 안 됨)" if ai_down else "⚪ 기본 모드 (외부 AI 없음)")
     with st.form("ask", border=False):
         qc, bc = st.columns([7, 1], vertical_alignment="bottom")
+        hint = ("예: 외국인 이용자 비중 알려줘 · 면세점 이용자 구성 · 도민 업종별 소비" if hub else
+                "예: 노형동 업종별 현황 · 확인이 필요한 구역 찾아줘 · 적립률 7%면 예산 언제 바닥나?")
         question = qc.text_input(f"🤖 무엇이든 물어보세요 · {mode} · 숫자는 모두 이 PC에서 계산합니다", key="question",
-                                 placeholder="예: 노형동 업종별 현황 · 확인이 필요한 구역 찾아줘 · 적립률 7%면 예산 언제 바닥나?")
+                                 placeholder=hint)
         asked = bc.form_submit_button("질문하기", type="primary", use_container_width=True)
     if not (asked and question.strip()):
         return
     sess = state.session()
     with st.spinner("에이전트가 실행 계획을 세우고 도구를 실행하는 중입니다..."):
-        run = planner.ask(state.con(), question, db_path=sess.db, log_path=sess.dir / "ai_log.jsonl", use_ai=ai_on)
+        run = planner.ask(None if hub else state.con(), question, db_path=None if hub else sess.db,
+                          log_path=sess.dir / "ai_log.jsonl", use_ai=ai_on, hub=hub)
     if ai_on and run.mode == "기본 모드":
         st.session_state.ai_down = run.note
     st.session_state.agent_run = run
     _apply(run)
-    st.session_state.scroll = run.page              # 결과가 있는 구역으로 화면을 내린다
+    mr = run.results.get("make_report")
+    other_data = mr is not None and mr.args.get("kind") in reports.HUB_KINDS and not hub
+    if any(r.ok for r in run.results.values()) and not other_data:   # 실패했거나 공개 데이터 답이면 답변 칸에 머문다
+        st.session_state.scroll = run.page          # 결과가 있는 구역으로 화면을 내린다
     st.rerun()
 
 
@@ -65,10 +80,15 @@ def panel() -> None:
         h2.caption(f"{run.mode}" + (f" · AI 호출 {run.ai_calls}회" if run.ai_calls else ""))
         if run.note:
             st.caption("ℹ️ " + run.note)
-        hub = run.results.get("make_report") and run.results["make_report"].args.get("kind") in reports.HUB_KINDS
-        if run.mode == "기본 모드" and run.page in ("report", "budget") and not hub:
-            where = {"report": "① 지금 어떤가", "budget": "③ 예산은 언제 바닥나나"}[run.page]
+        hub = bool(st.session_state.get("hub_only"))
+        main = {"report": "make_report", "budget": "budget_calc"}.get(run.page)
+        done = main in run.results and run.results[main].ok and run.results[main].local is not None
+        is_hub = done and main == "make_report" and run.results[main].args.get("kind") in reports.HUB_KINDS
+        if run.mode == "기본 모드" and done and not hub and not is_hub:
+            where = {"report": "① 이용 현황", "budget": "③ 예산 소진 전망"}[run.page]
             st.markdown(f"아래 **{where}**에 결과를 맞춰 두었습니다. 조건을 바꾸면 바로 다시 계산합니다.")
+        elif run.mode == "기본 모드" and hub and done:
+            st.markdown("아래 보고서에 결과를 맞춰 두었습니다. 왼쪽 조건을 바꾸면 바로 다시 계산합니다.")
         else:
             st.markdown(md("\n".join(f"- {a.lstrip('-• ').strip()}" for a in run.answer)))
         if "query_data" in run.results and run.results["query_data"].ok:

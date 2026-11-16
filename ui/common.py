@@ -5,7 +5,7 @@ import html
 
 import streamlit as st
 
-from src.style import GREY, MAIN, MUTED
+from src.style import MUTED
 
 CSS = """
 <style>
@@ -89,4 +89,3 @@ def unit(text: str) -> None:
 
 
 PLOT_CFG = {"displayModeBar": False}
-FOCUS_COLORS = (MAIN, GREY)

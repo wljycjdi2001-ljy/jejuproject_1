@@ -44,6 +44,7 @@ class Session:
     id: str
     dir: Path
     _hashes: dict[str, str] = field(default_factory=dict)
+    leftover: list[Path] = field(default_factory=list)   # 시작할 때 지우지 못한 이전 작업 폴더(화면에 알림)
 
     @property
     def uploads(self) -> Path:
@@ -106,11 +107,11 @@ def _remove(d: Path, retries: int = 3) -> None:
 def new_session(data_dir=None) -> Session:
     """새 작업 공간. 센터 PC는 한 번에 한 이용자만 쓰므로, 남아 있는 이전 작업 공간은 모두 지운다
     (브라우저를 새로고침하거나 [작업 종료]를 누르지 않고 떠난 경우)."""
-    purge_all(data_dir)
+    failed = purge_all(data_dir)
     sid = uuid.uuid4().hex[:12]
     d = sessions_root(data_dir) / sid
     d.mkdir(parents=True)
-    return Session(sid, d)
+    return Session(sid, d, leftover=failed)
 
 
 def purge_all(data_dir=None, keep: Path | None = None) -> list[Path]:
@@ -129,7 +130,11 @@ def purge_all(data_dir=None, keep: Path | None = None) -> list[Path]:
 
 
 def purge_stale(data_dir=None, hours: float = STALE_HOURS) -> list[Path]:
-    """오래된(기본 12시간) 작업 공간을 지운다. 지우지 못한 폴더 목록을 돌려준다."""
+    """오래된(기본 12시간) 작업 공간을 지운다. 지우지 못한 폴더 목록을 돌려준다.
+
+    화면은 쓰지 않는다: 새 작업을 시작할 때 new_session()이 이전 작업 폴더를 '모두' 지우므로(더 엄격) 필요 없다.
+    명령줄 정리용으로만 남겨 둔다.
+    """
     root = sessions_root(data_dir)
     failed: list[Path] = []
     if not root.exists():

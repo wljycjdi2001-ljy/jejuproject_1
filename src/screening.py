@@ -22,6 +22,9 @@ import yaml
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "detector.yaml"
 
 
+MIN_DAYS = 3    # 일별 이상: 평소와 다른 날이 이만큼 있어야 후보
+
+
 def load_config(path: Path = CONFIG) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
@@ -50,8 +53,12 @@ def compare_with_card(con, cfg: dict) -> pd.DataFrame:
                                     RANGE BETWEEN {k} PRECEDING AND 1 PRECEDING)),
         g AS (SELECT *, ln(a / ma) glc, ln(b / mb) gbc, ln(greatest(tr, 1) / greatest(mt, 1)) gtr
               FROM w WHERE n >= 3 AND ma > 0 AND mb > 0),
-        z AS (SELECT *, (glc - gbc - median(glc - gbc) OVER (PARTITION BY ym))
-                        / NULLIF(1.4826 * mad(glc - gbc) OVER (PARTITION BY ym), 0) rz FROM g)
+        z0 AS (SELECT *, glc - gbc dd, median(glc - gbc) OVER (PARTITION BY ym) med,
+                      mad(glc - gbc) OVER (PARTITION BY ym) md FROM g),
+        -- 비교군이 모두 같은 값이면 MAD가 0이 되어 점수를 못 낸다. 그때는 '중앙값보다 탐나는전이 1.5배 이상 더 늘었는가'로 본다
+        z AS (SELECT *, CASE WHEN md IS NULL OR md = 0
+                             THEN CASE WHEN dd - med >= ln({float(c.get('min_lc_ratio', 1.5))}) THEN 99.0 ELSE 0.0 END
+                             ELSE (dd - med) / (1.4826 * md) END rz FROM z0)
         SELECT ym, city, bjd, biz_cd, biz_nm, exp(glc) lc_x, exp(gbc) bc_x, exp(gtr) tour_x, rz,
                gtr >= {float(c['tourism_explain_ratio'])} * glc AS tourism
         FROM z
@@ -83,8 +90,9 @@ def check_daily(con, cfg: dict) -> pd.DataFrame:
         SELECT zip_code, emd, biz_nm,
                count(*) FILTER (WHERE {flag}) AS n_days,
                min(d) FILTER (WHERE {flag}) AS start, max(d) FILTER (WHERE {flag}) AS "end",
+               list(d ORDER BY d) FILTER (WHERE {flag}) AS days,
                max(r) FILTER (WHERE {flag}) AS max_ratio, max(ur) FILTER (WHERE {flag}) AS max_unit
-        FROM f GROUP BY ALL HAVING n_days >= 3 ORDER BY n_days DESC
+        FROM f GROUP BY ALL HAVING n_days >= {MIN_DAYS} ORDER BY n_days DESC
     """).df()
 
 
@@ -139,15 +147,18 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
     n_months = q1("SELECT count(DISTINCT ym) FROM vw_lc_daily")
     n_days = q1("SELECT count(DISTINCT d) FROM vw_lc_daily")
     n_bc_months = q1("SELECT count(DISTINCT ym) FROM vw_bc_monthly_area")
+    # 두 데이터가 '같은 달'에 함께 있어야 비교할 수 있다(개월 수만 같아서는 안 됨)
+    n_common = q1("SELECT count(*) FROM (SELECT DISTINCT ym FROM vw_lc_daily "
+                  "INTERSECT SELECT DISTINCT ym FROM vw_bc_monthly_area)")
     k_m, k_d = int(cfg["compare_with_card"]["baseline_months"]), int(cfg["check_daily"]["baseline_days"])
     skipped: list[str] = []
 
     if n_bc_months == 0:
         skipped.append("카드 이용 현황(1-08) 파일이 없어 '일반 카드와 비교'를 하지 못했습니다.")
         m = pd.DataFrame(columns=["ym", "bjd", "biz_cd", "biz_nm", "lc_x", "bc_x", "tour_x", "rz", "tourism"])
-    elif min(n_months, n_bc_months) < k_m + 1:
-        skipped.append(f"'일반 카드와 비교'에는 두 데이터가 겹치는 {k_m + 1}개월 이상이 필요합니다 "
-                       f"(지금 탐나는전 {n_months}개월, 카드 {n_bc_months}개월).")
+    elif n_common < k_m + 1:
+        skipped.append(f"'일반 카드와 비교'에는 두 데이터가 같은 달에 함께 있는 기간이 {k_m + 1}개월 이상 필요합니다 "
+                       f"(지금 겹치는 달 {n_common}개 — 탐나는전 {n_months}개월, 카드 {n_bc_months}개월).")
         m = pd.DataFrame(columns=["ym", "bjd", "biz_cd", "biz_nm", "lc_x", "bc_x", "tour_x", "rz", "tourism"])
     else:
         m = compare_with_card(con, cfg)
@@ -169,11 +180,12 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
         biz_label = ", ".join(bizs) if bizs else r.biz_nm   # 이용자에게 익숙한 탐나는전 업종명
         rows.append({"구분": "일반 카드와 비교", "읍면동": r.bjd, "업종": biz_label,
                      "기간": f"{r.ym[:4]}.{r.ym[4:]}", "이유": reason, "근거": chips, "점수": round(float(r.rz), 1),
-                     "q_emds": emds, "q_bizs": bizs, "q_zip": None, "q_start": s, "q_end": e})
+                     "q_emds": emds, "q_bizs": bizs, "q_zip": None, "q_start": s, "q_end": e, "q_days": None})
 
     if n_days < k_d + 3:
         skipped.append(f"'일별 이상 확인'에는 {k_d + 3}일 이상의 탐나는전 데이터가 필요합니다(지금 {n_days}일).")
-        d = pd.DataFrame(columns=["zip_code", "emd", "biz_nm", "n_days", "start", "end", "max_ratio", "max_unit"])
+        d = pd.DataFrame(columns=["zip_code", "emd", "biz_nm", "n_days", "start", "end", "days", "max_ratio",
+                                  "max_unit"])
     else:
         d = check_daily(con, cfg)
     steps.append(f"⑤ 일별 이상 확인: 일반 카드에 없는 업종에서 평소와 다른 날이 3일 이상인 곳 {len(d)}곳")
@@ -193,10 +205,11 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
                      "기간": f"{pd.Timestamp(r.start):%Y.%m.%d}~{pd.Timestamp(r.end):%m.%d}",
                      "이유": ", ".join(parts), "근거": chips, "점수": float(r.n_days),
                      "q_emds": [r.emd], "q_bizs": [r.biz_nm], "q_zip": r.zip_code,
-                     "q_start": str(pd.Timestamp(r.start).date()), "q_end": str(pd.Timestamp(r.end).date())})
+                     "q_start": str(pd.Timestamp(r.start).date()), "q_end": str(pd.Timestamp(r.end).date()),
+                     "q_days": [str(pd.Timestamp(x).date()) for x in r.days]})
 
     cand = pd.DataFrame(rows, columns=["구분", "읍면동", "업종", "기간", "이유", "근거", "점수",
-                                       "q_emds", "q_bizs", "q_zip", "q_start", "q_end"])
+                                       "q_emds", "q_bizs", "q_zip", "q_start", "q_end", "q_days"])
     limit = int(cfg["checker"]["max_candidates"])
     if len(cand) > limit:   # 점수 척도가 종류마다 달라 종류별로 상위 절반씩 남긴다
         steps.append(f"후보가 {len(cand)}곳이라 종류별 점수 상위 {limit}곳만 보여 줍니다.")

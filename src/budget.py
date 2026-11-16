@@ -134,6 +134,8 @@ def validate(budget: float, rate: float, remaining: float | None = None) -> None
         raise ValueError("적립률은 0%보다 크고 100% 이하여야 합니다.")
     if remaining is not None and remaining < 0:
         raise ValueError("남은 예산은 0 이상이어야 합니다.")
+    if remaining is not None and remaining > budget:
+        raise ValueError("남은 예산이 총 적립 예산보다 많습니다.")
 
 
 def calculate(con, budget: float, rate: float, as_of: date, start: date | None = None,
@@ -157,6 +159,8 @@ def calculate(con, budget: float, rate: float, as_of: date, start: date | None =
     if remaining is None:
         remaining = budget - used
     hist = s[:as_of_ts]
+    if len(hist) < 28:
+        raise ValueError(f"기준일 전 데이터가 {len(hist)}일뿐입니다. 소진일을 계산하려면 4주(28일) 이상이 필요합니다.")
     gap = _longest_zero_run(hist)
     if gap >= 7:
         notes.append(f"데이터에 결제가 0인 날이 {gap}일 연속된 구간이 있습니다(빠진 달일 수 있음). "
@@ -241,20 +245,31 @@ def fmt_date(d: date | None) -> str:
     return d.strftime("%Y.%m.%d") if d else "2년 안에 소진되지 않음"
 
 
+def _short(r: BudgetResult) -> bool:
+    return any("최근 4주" in n for n in r.notes)
+
+
 def summary_lines(r: BudgetResult) -> list[str]:
+    if r.already and r.used < r.budget:      # 이용자가 '남은 예산 0'을 직접 넣은 경우
+        return [f"입력한 {r.as_of:%Y.%m.%d} 기준 남은 예산이 0이라 소진일은 계산하지 않았습니다 "
+                f"(데이터로 계산한 사용액은 총 {r.budget / 1e8:,.1f}억 원 중 {r.used / 1e8:,.1f}억 원).",
+                "남은 예산을 직접 넣지 않으면 데이터로 계산합니다."]
     if r.already:
         return [f"{r.as_of:%Y.%m.%d} 기준으로 이미 예산을 다 썼습니다: 총 {r.budget / 1e8:,.1f}억 원을 "
                 f"데이터상 {fmt_date(r.already)}에 넘었습니다(적립률 {r.rate * 100:g}%, 사용 {r.used / 1e8:,.1f}억 원).",
                 "예산이나 적립 시작일이 맞는지 확인해 주세요."]
     out = [f"{r.as_of:%Y.%m.%d} 기준 남은 예산은 약 {r.remaining / 1e8:,.1f}억 원입니다 "
            f"(총 {r.budget / 1e8:,.0f}억 원 중 {r.used / 1e8:,.1f}억 원 사용, 적립률 {r.rate * 100:g}%)."]
-    if r.has_range and r.dates.get("빠름") != r.dates.get("느림"):
+    if r.dates.get("보통") is None:
+        out.append("이 조건이면 앞으로 2년 안에는 소진되지 않는 것으로 계산됩니다.")
+    elif r.has_range and r.dates.get("빠름") != r.dates.get("느림"):
         out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}(보통)이며, "
                    f"결제 흐름에 따라 {fmt_date(r.dates['빠름'])} ~ {fmt_date(r.dates['느림'])} 사이입니다.")
     elif r.has_range:
         out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}입니다(남은 기간이 짧아 결제 흐름이 달라도 같은 날).")
     else:
-        out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}입니다(작년 흐름 그대로 가정).")
+        how = "최근 4주 흐름 그대로 가정" if _short(r) else "작년 흐름 그대로 가정"
+        out.append(f"소진 예상일은 {fmt_date(r.dates['보통'])}입니다({how}).")
     g = r.growth["보통"]
     out.append(f"최근 결제액은 작년 같은 시기의 {g:.2f}배로 계산했습니다." if len(r.growth) > 1 else
                "작년 대비 증감은 반영하지 못했습니다.")
@@ -270,8 +285,10 @@ def summary_lines(r: BudgetResult) -> list[str]:
 def range_text(r: BudgetResult) -> str:
     if r.already:
         return "기준일 전에 이미 소진"
+    if r.dates.get("보통") is None:
+        return "앞으로 2년 안에는 소진되지 않음"
     if not r.has_range:
-        return "작년 흐름 그대로 가정 (범위 계산 불가)"
+        return ("최근 4주" if _short(r) else "작년") + " 흐름 그대로 가정 (범위 계산 불가)"
     a, b = r.dates.get("빠름"), r.dates.get("느림")
     if a == b:
         return "결제 흐름이 달라도 같은 날"

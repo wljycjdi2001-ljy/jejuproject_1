@@ -44,7 +44,7 @@ git checkout develop && ./run.sh
 ```
 
 ### 눌러 볼 순서
-1. **[시험용 데이터로 둘러보기]** → 한 장 브리핑: 맨 위 답 카드 3개(지금 어떤가 / 어디가 이상한가 / 예산은 언제 바닥나나)
+1. **[시험용 데이터로 둘러보기]** → 한 장 브리핑: 맨 위 답 카드 3개(이용 현황 / 확인 필요 구역 / 예산 소진 전망)
 2. **지역**을 노형동으로 바꿔 보기 → ①·②가 함께 바뀜. 카드의 **[자세히 보기 ↓]**로 아래 구역 이동
 3. ①의 보는 기준을 **전통시장**으로 → ③의 **계산 조건 바꾸기**에서 적립률 7 → 바로 다시 계산
 4. **[📄 종합 보고서 받기 (Word)]** 받아서 열어 보기 (①+②개수+③)
@@ -52,7 +52,7 @@ git checkout develop && ./run.sh
 6. **[🧹 작업 종료]** → 처음 화면의 **[공개 데이터로 시작]** → 실제 제주 카드 데이터 보고서
 7. (AI 모드) `.env`에 Gemini 키를 넣으면 질문창 이름 옆이 🟢 AI 모드로 바뀝니다. 키는 팀장에게 따로 받으세요(채팅·GitHub 금지).
 
-정상이면 `pytest` 92개가 모두 통과합니다: `.venv\Scripts\python -m pytest -q`
+정상이면 `pytest` 154개가 모두 통과합니다: `.venv\Scripts\python -m pytest -q`
 
 ## 3. 화면 흐름과 코드 지도
 
@@ -60,9 +60,9 @@ git checkout develop && ./run.sh
 [처음 화면] ① 데이터 올리기 ─ CSV 올리기 / 시험용 데이터 / 공개 데이터로 시작
       │  data_pipeline.py (판별·적재) · session.py (작업 폴더) · public_data.py (허브 데이터)
       ▼
-[🤖 질문창] ── agent/planner.py → tools.py(도구 6종) → 결과 점검 → verifier.py(숫자 대조)
+[🤖 질문창] ── agent/planner.py → tools.py(도구 6종) → 결과 점검 → verifier.py(숫자·부호·단위 대조)
       ▼
-[한 장 브리핑] 조건(지역·기간) → 답 카드 3개 → ① 현황 → ② 확인 필요 구역 → ③ 예산 전망
+[한 장 브리핑] 조건(지역·기간) → 답 카드 3개 → ① 이용 현황 → ② 확인 필요 구역 → ③ 예산 소진 전망
                                              reports.py     screening.py      budget.py
       ▼  (모든 결과는 export_guard.py 반출 기준을 거침)
 [📄 종합 보고서·그림·표 받기] charts.py (PNG) · documents.py (Word·엑셀)
@@ -77,7 +77,7 @@ git checkout develop && ./run.sh
 | `src/reports.py` | 보고서 6종: "월 × 구분" 표 → 비중·전월 대비·순위 → 요약 문장 | `test_reports.py`, `test_public_data.py` |
 | `src/screening.py` | 급증 구역: ④ 일반 카드와 비교 + ⑤ 일별 이상 | `test_screening.py` (정답 채점) |
 | `src/budget.py` | 예산: 작년 같은 요일 흐름 × 최근 증감으로 소진일 | `test_budget.py` |
-| `src/export_guard.py` | 반출 기준: 10 미만 → '10 미만', 역산 방지 → '비공개' | `test_export_guard.py` |
+| `src/export_guard.py` | 반출 기준: 10 미만·역산 가능 칸 → '비공개'(전체 격자 + 선형대수 점검) | `test_export_guard.py` |
 | `src/agent/` | 에이전트: AI 모드(Gemini) / 기본 모드, 외부엔 비율·순위만 | `test_agent.py`, `eval/eval_agent.py` |
 
 설계 근거는 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md), 기획서 원문은 [`MASTER_PLAN.md`](MASTER_PLAN.md).
@@ -85,7 +85,7 @@ git checkout develop && ./run.sh
 ### 검증된 숫자 (기획서에 쓸 수 있는 것)
 | 항목 | 결과 | 근거 |
 | :--- | :--- | :--- |
-| 에이전트 도구 선택 정확도 | 8/8, 숫자 대조 8/8, 평균 7.5초 (Gemini 3.8 Flash) | `python -m eval.eval_agent` |
+| 에이전트 도구 선택 정확도 | 8/8, 숫자·부호·단위 대조 통과 8/8, 평균 6.2초 (Gemini 3.8 Flash, 11/16) | `python -m eval.eval_agent` |
 | 급증 구역 (시험용 데이터) | 심은 이상 4/4 검출, 관광 성수기 2곳 미검출, 오탐 0 | `tests/test_screening.py` — **정답을 우리가 심었으므로 실제 성능 아님** |
 | 공개 실데이터 예 | 면세점 이용자 중 외국인 비중 14.3%(24.07~25.06), 2025.05 전월 대비 +175.4% | 허브 「업종별 성별 카드 이용 정보」 |
 

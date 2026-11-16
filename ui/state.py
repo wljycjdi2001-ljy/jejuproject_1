@@ -29,6 +29,10 @@ def session():
     if "sess" not in st.session_state:
         st.session_state.sess = new_session()
         st.session_state.built = None
+        left = st.session_state.sess.leftover
+        if left:      # 이전 이용자의 폴더를 지우지 못했으면 숨기지 않고 알린다
+            st.session_state.flash = ("error", "이전 작업 폴더를 지우지 못했습니다(다른 창에서 사용 중일 수 있음). "
+                                               "프로그램을 모두 닫은 뒤 직접 지워 주세요: " + ", ".join(str(p) for p in left))
     return st.session_state.sess
 
 

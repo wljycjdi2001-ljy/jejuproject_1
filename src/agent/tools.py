@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd
 
 from .. import budget, public_data, reports, screening
-from ..export_guard import is_masked, suppress
+from ..export_guard import THRESHOLD, is_masked, suppress
 from .sql_guard import QueryRejected, QueryTimeout, SqlGuard
 
 
@@ -40,7 +40,7 @@ SPECS = {
     "query_data": {
         "title": "② 데이터 조회",
         "description": ("다른 도구로 답할 수 없을 때만, 허용된 표를 읽기 전용 SQL(SELECT 한 문장)로 조회한다. "
-                        "결과는 이용자 화면에만 표시되고 AI에는 행 수와 컬럼 이름만 돌아온다. "
+                        "결과는 이용자 화면에만 표시되고 AI에는 결과 유무와 컬럼 이름만 돌아온다. "
                         "표: vw_lc_daily(d, ym, zip_code, card_nm, biz_nm, emd, mrkt_nm, amount, cnt), "
                         "vw_bc_monthly_area(ym, city, bjd, biz_cd, biz_nm, amount, cnt, tourist_share)."),
         "params": {"sql": ("string", "SELECT 문 한 개")},
@@ -78,10 +78,17 @@ SPECS = {
 
 
 # ---------------------------------------------------------------------------
+def safe_areas(con) -> list[str]:
+    """외부 AI에 이름을 보내도 되는 읍면동: 건수 10 이상, 결제액 순서가 드러나지 않게 가나다순."""
+    return [r[0] for r in con.execute(
+        f"SELECT emd FROM vw_lc_daily GROUP BY emd HAVING SUM(cnt) >= {THRESHOLD} ORDER BY emd").fetchall()]
+
+
 def data_summary(con, **_) -> ToolResult:
     dq = dict(con.execute("SELECT metric, value FROM vw_data_quality").fetchall())
-    top = con.execute("""SELECT emd, SUM(amount) a, SUM(cnt) c FROM vw_lc_daily GROUP BY emd
-                         ORDER BY a DESC LIMIT 5""").df()
+    # 건수 10 미만인 읍면동은 순위·비중을 내보내지 않는다(외부 AI로 가는 결과도 반출 기준을 따른다)
+    top = con.execute(f"""SELECT emd, SUM(amount) a, SUM(cnt) c FROM vw_lc_daily GROUP BY emd
+                          HAVING SUM(cnt) >= {THRESHOLD} ORDER BY a DESC LIMIT 5""").df()
     tot = con.execute("SELECT SUM(amount) FROM vw_lc_daily").fetchone()[0] or 1
     top["share"] = (top["a"] / tot * 100).round(1)
     bc_months = con.execute("SELECT count(DISTINCT ym) FROM vw_bc_monthly_area").fetchone()[0]
@@ -113,22 +120,32 @@ def query_data(con, sql: str = "", **_) -> ToolResult:
     cnt_cols = [c for c in df.columns if c.lower() in ("cnt", "use_cnt", "건수")]
     shown = suppress(df, cnt_cols)[0] if cnt_cols else df
     return ToolResult("query_data", {"sql": sql}, True, f"{len(df)}행 조회 (화면에만 표시)",
-                      {"행 수": len(df), "컬럼": list(df.columns)}, shown)
+                      {"결과": "있음" if len(df) else "없음", "컬럼": list(df.columns)}, shown)
 
 
-def make_report(con, kind: str = "market", area: str | None = None, start: str | None = None,
+def make_report(con, kind: str | None = None, area: str | None = None, start: str | None = None,
                 end: str | None = None, **_) -> ToolResult:
+    area = area.strip() if isinstance(area, str) else None
     if kind not in reports.REPORTS or (kind in reports.HUB_KINDS and not public_data.available()):
-        kind = "market"
+        msg = f"보고서 종류 '{kind}'을(를) 만들 수 없습니다."
+        return ToolResult("make_report", {"kind": kind}, False, msg, {"오류": "알 수 없는 보고서 종류"})
     ms = reports.months(con, kind)
     if kind in reports.HUB_KINDS and area and area not in reports.areas(con, kind):
-        area = None          # 모르는 업종·이용자 이름이면 전체로
+        label = reports.TARGET_LABEL[kind]          # 모르는 이름을 '전체'로 몰래 바꾸지 않는다
+        return ToolResult("make_report", {"kind": kind, "area": area}, False,
+                          f"{label} '{area}'을(를) 공개 데이터에서 찾지 못했습니다.",
+                          {"오류": f"{label} 이름을 찾지 못함", "가능한 예": sorted(reports.areas(con, kind))[:15]})
     if kind not in reports.HUB_KINDS and area and area != reports.ALL and area not in reports.areas(con):
         return ToolResult("make_report", {"kind": kind, "area": area}, False,
                           f"읍면동 '{area}'을(를) 데이터에서 찾지 못했습니다.",
-                          {"오류": "읍면동 이름을 찾지 못함", "가능한 예": reports.areas(con)[:10]})
-    end = end if end in ms else ms[-1]
-    start = start if start in ms else ms[max(0, ms.index(end) - 11)]
+                          {"오류": "읍면동 이름을 찾지 못함", "가능한 예": safe_areas(con)[:10]})
+    asked = [p for p in (start, end) if p]
+    if any(p not in ms for p in asked):          # 요청한 기간에 자료가 없으면 다른 기간으로 바꾸지 않는다
+        msg = f"요청한 기간({'~'.join(asked)})의 자료가 없습니다. 가능한 기간: {ms[0]}~{ms[-1]}"
+        return ToolResult("make_report", {"kind": kind, "area": area, "start": start, "end": end}, False, msg,
+                          {"오류": "요청한 기간의 자료 없음", "가능한 기간": f"{ms[0]}~{ms[-1]}"})
+    end = end or (ms[-1] if not start else ms[min(len(ms) - 1, ms.index(start) + 11)])
+    start = start or ms[max(0, ms.index(end) - 11)]
     start, end = min(start, end), max(start, end)
     r = reports.build_report(con, kind, start, end, area)
     masked_share = float(is_masked(r.simple["건수"]).mean()) if len(r.simple) else 0.0
@@ -151,9 +168,13 @@ def _screen(con, cfg=None, cache: dict | None = None) -> screening.ScreeningResu
 
 
 def _screen_view(res: screening.ScreeningResult, kind: str) -> dict:
+    """AI에는 후보 수와 읍면동·업종·달만. 고른 이유(우편번호 단위 배수·결제 채널)는 센터 안 화면 전용."""
     c = res.candidates[res.candidates["구분"] == kind]
-    return {"후보 수": len(c),
-            "후보": [{"읍면동": r.읍면동, "업종": r.업종, "기간": r.기간, "이유": r.이유} for r in c.head(10).itertuples()],
+    cfg = screening.load_config()
+    rule = (f"일반 카드에 없는 업종에서 평소와 다른 날이 {screening.MIN_DAYS}일 이상" if kind == "일별 이상" else
+            f"탐나는전이 평소의 {cfg['compare_with_card'].get('min_lc_ratio', 1.5)}배 이상이고 일반 카드보다 유독 늘어남")
+    return {"고른 기준": rule, "후보 수": len(c),
+            "후보": [{"읍면동": r.읍면동, "업종": r.업종, "달": r.기간[:7]} for r in c.head(10).itertuples()],
             "판단 불가": res.skipped,
             "관광 수요로 설명된 구역 수": len(res.explained)}
 
@@ -178,8 +199,11 @@ def budget_calc(con, budget_eok: float = budget.DEFAULT_BUDGET_EOK, rate_pct: fl
         a = date.fromisoformat(as_of) if as_of else None
     except ValueError:
         a = None
-    if a is None or not (d_min <= a <= d_max):
-        a = budget.default_as_of(d_min, d_max)
+    if as_of and (a is None or not (d_min <= a <= d_max)):   # 요청한 기준일을 몰래 바꾸지 않는다
+        msg = f"기준일 {as_of}은(는) 데이터 기간 밖입니다. 가능한 기간: {d_min}~{d_max}"
+        return ToolResult("budget_calc", {"as_of": as_of}, False, msg,
+                          {"오류": "기준일이 데이터 기간 밖", "가능한 기간": f"{d_min}~{d_max}"})
+    a = a or budget.default_as_of(d_min, d_max)
     try:
         budget_eok, rate_pct = float(budget_eok), float(rate_pct)
         rate = rate_pct / 100
@@ -206,8 +230,8 @@ FUNCS = {"data_summary": data_summary, "query_data": query_data, "make_report": 
 def run_tool(con, name: str, args: dict | None = None, **ctx) -> ToolResult:
     """도구 실행. 어떤 오류가 나도 화면이 멈추지 않도록 '실패한 결과'로 돌려준다."""
     if name not in FUNCS:
-        return ToolResult(name, args or {}, False, f"알 수 없는 도구: {name}", {"오류": "알 수 없는 도구"})
-    clean = {k: v for k, v in (args or {}).items() if k in SPECS[name]["params"]}
+        return ToolResult(name, args or {}, False, "이 화면에서는 쓸 수 없는 기능입니다.", {"오류": "쓸 수 없는 도구"})
+    clean = {k: v for k, v in (args or {}).items() if k in SPECS[name]["params"] and v not in (None, "")}
     try:
         return FUNCS[name](con, **clean, **ctx)
     except Exception as e:  # noqa: BLE001 — 오류 원문(데이터 값이 섞일 수 있음)은 AI에 보내지 않는다
@@ -225,12 +249,17 @@ def relaxed(cfg: dict) -> dict:
     return c
 
 
+# 외부 AI로 절대 보내지 않는 항목: 금액·건수(단순집계), 우편번호, 고른 이유(세부 단위 배수·결제 채널)
+AI_BLOCKED_KEYS = {"결제액", "건수", "amount", "cnt", "use_amt", "use_cnt", "zip_code", "q_zip", "이유", "근거",
+                   "남은 예산", "사용액", "remaining", "used", "budget"}
+
+
 def ai_safe(view: Any) -> Any:
-    """AI로 보내기 전 마지막 확인: 표(DataFrame)는 보내지 않고 100개까지만."""
+    """AI로 보내기 전 마지막 관문(모든 도구 공통): 표는 유무만, 막힌 항목은 빼고, 목록은 100개까지."""
     if isinstance(view, pd.DataFrame):
-        return {"행 수": len(view)}
+        return {"표": "있음" if len(view) else "없음"}
     if isinstance(view, dict):
-        return {k: ai_safe(v) for k, v in view.items()}
+        return {k: ai_safe(v) for k, v in view.items() if k not in AI_BLOCKED_KEYS}
     if isinstance(view, list):
         return [ai_safe(v) for v in view[:100]]
     return view

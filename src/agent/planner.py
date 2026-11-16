@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import budget, reports
+from .. import budget, public_data, reports
 from ..screening import load_config
 from . import llm, tools, verifier
 
@@ -49,13 +49,15 @@ def _execute(con, run: AgentRun, name: str, args: dict, thought: str, ctx: dict)
     run.steps.append(Step(thought, name, res.args, res.summary))
     run.results[name] = res
     run.page = PAGE_OF.get(name, run.page)
-    return _check(con, run, res, ctx)
+    return _check(con, run, res, ctx, asked=bool(args.get("start") or args.get("end")))
 
 
-def _check(con, run: AgentRun, res: tools.ToolResult, ctx: dict) -> tools.ToolResult:
+def _check(con, run: AgentRun, res: tools.ToolResult, ctx: dict, asked: bool = False) -> tools.ToolResult:
     if res.name == "make_report" and res.local is not None:
         masked = res.ai_view.get("가린 칸 비율", 0)
-        if (not res.ok or masked > 0.3) and res.args.get("start"):
+        if asked and masked > 0.3:      # 이용자가 정한 기간은 바꾸지 않고 알리기만 한다
+            run.steps.append(Step(f"가린 칸이 {masked:.0%}입니다. 요청한 기간을 유지합니다(기간을 넓히면 더 많이 보입니다)."))
+        elif (not res.ok or masked > 0.3) and res.args.get("start"):
             ms = reports.months(con, res.args.get("kind"))
             wider = dict(res.args, start=ms[0])
             if wider["start"] != res.args["start"]:
@@ -80,46 +82,85 @@ def _check(con, run: AgentRun, res: tools.ToolResult, ctx: dict) -> tools.ToolRe
 # ---------------------------------------------------------------------------
 # 기본 모드: 낱말로 실행 계획 고르기
 def _find_area(q: str, areas: list[str]) -> str | None:
+    """'노형동'·'노형' 모두 찾는다. 단 '서귀포시'의 '서귀'처럼 다른 낱말의 앞부분은 아니어야 한다."""
     for a in sorted(areas, key=len, reverse=True):
-        if a in q or (len(a) >= 3 and a[:-1] in q):
+        if a in q:
+            return a
+    for a in sorted(areas, key=len, reverse=True):
+        if len(a) >= 3 and re.search(re.escape(a[:-1]) + r"(?:(?![가-힣])|(?=에서|에|의|은|는|을|를|쪽|지역))", q):
             return a
     return None
+
+
+def _period(q: str, ms: list[str]) -> dict:
+    """질문 속 기간. 데이터에 없는 기간도 그대로 넘겨 도구가 '자료 없음'으로 분명히 답하게 한다.
+
+    알아듣는 꼴: 2024년 / 2024년 3월 / 24년 3월 / 2024년 1월부터 6월까지 / 2024년 1~3월 /
+                2024.01~2024.03 / 202401~202403
+    """
+    def y4(y):
+        return y if len(y) == 4 else f"20{y}"
+    yr = r"((?:20)?\d{2})\s*년(?!\s*(?:넘|간|째|동안|이상|이내|전|후|차|만))"
+    if m := re.search(rf"{yr}\s*(상|하)반기", q):
+        y = y4(m.group(1))
+        return {"start": f"{y}01", "end": f"{y}06"} if m.group(2) == "상" else {"start": f"{y}07", "end": f"{y}12"}
+    pats = [
+        (rf"{yr}\s*(\d{{1,2}})\s*월?\s*(?:부터|~|-|에서|·|,|\s*대비|과|와)\s*(?:{yr}\s*)?(\d{{1,2}})\s*월", (1, 2, 3, 4)),
+        (r"(20\d\d)[.\-/](\d{1,2})\s*~\s*(?:(20\d\d)[.\-/])?(\d{1,2})(?!\d)", (1, 2, 3, 4)),
+        (r"(20\d\d)(\d\d)\s*~\s*(20\d\d)?(\d\d)(?!\d)", (1, 2, 3, 4)),
+    ]
+    for pat, (a, b, c, d) in pats:
+        if m := re.search(pat, q):
+            y1, m1 = y4(m.group(a)), int(m.group(b))
+            y2, m2 = y4(m.group(c)) if m.group(c) else y1, int(m.group(d))
+            if 1 <= m1 <= 12 and 1 <= m2 <= 12:
+                return {"start": f"{y1}{m1:02d}", "end": f"{y2}{m2:02d}"}
+    if m := re.search(rf"{yr}\s*(\d{{1,2}})\s*월", q):
+        ym = f"{y4(m.group(1))}{int(m.group(2)):02d}"
+        return {"start": ym, "end": ym}
+    if m := re.search(r"(20\d\d)[.\-/](\d{1,2})(?![\d.\-/])", q):
+        ym = f"{m.group(1)}{int(m.group(2)):02d}"
+        return {"start": ym, "end": ym}
+    if m := re.search(yr, q):
+        y = y4(m.group(1))
+        inside = [x for x in ms if x.startswith(y)]
+        return {"start": inside[0], "end": inside[-1]} if inside else {"start": f"{y}01", "end": f"{y}12"}
+    return {}
+
+
+# 데이터에 없는 동네 이름(오타 등)을 알아보는 꼴. '면'은 '-하면/-이면' 같은 말끝과 겹치므로 뺀다
+# (제주의 면 5곳은 데이터에서 바로 찾는다). '활동·변동·이동'처럼 '동'으로 끝나는 일반 낱말도 뺀다.
+AREA_LIKE = re.compile(r"(?<![가-힣])[가-힣]{1,3}(?:동|읍)(?![가-힣])")
+NOT_AREA = {"행정동", "법정동", "읍면동", "동읍면", "동지역"}
+NOT_AREA_END = ("활동", "변동", "이동", "운동", "행동", "자동", "작동", "출동", "공동", "충동", "가동", "파동", "감동")
+BUDGET_WORDS = ("예산", "소진", "적립률", "바닥")
+SCREEN_WORDS = ("급증", "이상", "부정", "확인이 필요", "의심", "튀", "튄", "튈", "급등")
 
 
 def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
     areas = reports.areas(con)
     ms = reports.months(con)
     area = _find_area(q, areas)
-    yr = re.search(r"(20\d\d)\s*년", q)
-    period = {}
-    if yr and f"{yr.group(1)}01" <= ms[-1]:
-        y = yr.group(1)
-        inside = [m for m in ms if m.startswith(y)]
-        if inside:
-            period = {"start": inside[0], "end": inside[-1]}
+    period = _period(q, ms)
 
-    if any(k in q for k in ("예산", "소진", "적립률", "바닥")):
+    if any(k in q for k in BUDGET_WORDS):
         args = {}
-        if m := re.search(r"(\d+(?:\.\d+)?)\s*%", q):
-            args["rate_pct"] = float(m.group(1))
+        if m := re.search(r"([-−]?\d+(?:\.\d+)?)\s*%", q):
+            args["rate_pct"] = float(m.group(1).replace("−", "-"))
         if m := re.search(r"(\d+(?:\.\d+)?)\s*억", q):
             args["budget_eok"] = float(m.group(1))
-        if m := re.search(r"(20\d\d)[.\-/년\s]+(\d{1,2})[.\-/월\s]+(\d{1,2})", q):
+        if m := re.search(r"(20\d\d)\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})(?:\s*일|(?![\d억%원만]))", q):
             args["as_of"] = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
         return [("budget_calc", args, "질문에 '예산·소진·적립률'이 있어 예산 소진 계산을 실행합니다.")]
-    if any(k in q for k in ("급증", "이상", "부정", "확인이 필요", "의심", "튀")):
+    if any(k in q for k in SCREEN_WORDS):
         return [("compare_with_card", {}, "급증 구역 질문이라 먼저 일반 카드와 비교합니다."),
                 ("check_daily", {}, "일반 카드에 없는 업종은 일별로 따로 확인합니다.")]
-    if any(k in q for k in ("도민", "외국인", "도외", "법인", "이용자 구성", "공개 데이터", "카드 소비")):
-        from .. import public_data
-        if public_data.available():
-            biz = next((b for b in public_data.biz_list() if b in q or b.split()[0] in q), None)
-            if "업종" in q and not biz:
-                grp = next((g for g in public_data.GROUPS if g in q or g.replace("도외 ", "") in q), None)
-                return [("make_report", {"kind": "hub_biz", "area": grp},
-                         "이용자별 업종 소비 질문이라 공개 실데이터(허브 카드)로 업종별 보고서를 만듭니다.")]
-            return [("make_report", {"kind": "hub_users", "area": biz},
-                     "도민·도외 내국인·외국인 질문이라 공개 실데이터(허브 카드)로 이용자 구성 보고서를 만듭니다.")]
+    hub_words = ("도민", "외국인", "도외", "법인", "이용자 구성", "공개 데이터", "카드 소비")
+    if any(k in q for k in hub_words) and public_data.available():
+        return plan_hub(q)
+    if (not area and (m := AREA_LIKE.search(q)) and m.group(0) not in NOT_AREA
+            and not m.group(0).endswith(NOT_AREA_END)):
+        area = m.group(0)            # 데이터에 없는 동네 이름도 넘겨서 '찾지 못했습니다'로 분명히 답하게
     where = {"area": area} if area else {}
     at = f"'{area}' " if area else "제주 전체 "
     if any(k in q for k in ("시장",)):
@@ -134,11 +175,52 @@ def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
     return [("data_summary", {}, "어떤 기능인지 분명하지 않아 데이터 요약부터 보여 드립니다.")]
 
 
+def _find_biz(q: str) -> str | None:
+    """업종 이름 찾기: 전체 이름, 또는 2글자 이상 낱말('체인화 편의점'→'편의점', '호텔업'→'호텔')."""
+    names = public_data.biz_list()
+    if hit := next((b for b in names if b in q), None):
+        return hit
+    for b in names:
+        for tok in re.split(r"[\s·,()]+", b):
+            for t in {tok, tok.removesuffix("업")}:
+                if len(t) >= 2 and t in q:
+                    return b
+    return None
+
+
+def plan_hub(q: str) -> list[tuple[str, dict, str]]:
+    """공개 실데이터(제주데이터허브 카드) 질문의 실행 계획."""
+    biz = _find_biz(q)
+    period = _period(q, public_data.months())
+    if "업종" in q and not biz:
+        grp = next((g for g in public_data.GROUPS
+                    if g in q or g.replace("도외 ", "") in q or g.replace("제주", "") in q), None)
+        return [("make_report", {"kind": "hub_biz", "area": grp, **period},
+                 "이용자별 업종 소비 질문이라 공개 실데이터(허브 카드)로 업종별 보고서를 만듭니다.")]
+    return [("make_report", {"kind": "hub_users", "area": biz, **period},
+             "도민·도외 내국인·외국인 질문이라 공개 실데이터(허브 카드)로 이용자 구성 보고서를 만듭니다.")]
+
+
+# 공개 실데이터만 있을 때 AI가 쓸 수 있는 도구 (탐나는전 도구는 쓸 수 없음)
+HUB_SPECS = {"make_report": {
+    "title": "③ 현황 집계 (공개 실데이터)",
+    "description": ("제주데이터허브 공개 실데이터(업종별 성별 카드 이용 정보, 2018.01~2025.06)로 보고서를 만든다. "
+                    "hub_users: 이용자 구성(제주도민·도외 내국인·외국인·법인), area에 업종명을 주면 그 업종만. "
+                    "hub_biz: 업종별 소비, area에 이용자 구분을 주면 그 이용자만. 기간은 YYYYMM."),
+    "params": {"kind": ("string", "hub_users|hub_biz"),
+               "area": ("string", "hub_users: 업종명 / hub_biz: 제주도민·도외 내국인·외국인·법인"),
+               "start": ("string", "시작 월 YYYYMM (없으면 최근 12개월)"),
+               "end": ("string", "끝 월 YYYYMM")}}}
+
+
 def _template_answer(run: AgentRun) -> list[str]:
     out: list[str] = []
     r = run.results
+    out += [res.summary for res in r.values() if not res.ok and res.summary]     # 실패 이유를 먼저
     if "make_report" in r and r["make_report"].local is not None:
-        out += r["make_report"].local.bullets
+        rep = r["make_report"].local
+        tag = "[공개 실데이터] " if rep.kind in reports.HUB_KINDS else ""
+        out += [tag + b for b in rep.bullets]
     for name in ("compare_with_card", "check_daily"):
         if name in r and r[name].local is not None:
             v = r[name].ai_view
@@ -148,11 +230,11 @@ def _template_answer(run: AgentRun) -> list[str]:
             elif v["후보 수"] == 0:
                 out.append(f"{label}: 확인이 필요한 구역이 없습니다.")
             else:
-                names = ", ".join(f"{c['읍면동']} {c['업종']}({c['기간']})" for c in v["후보"][:4])
+                names = ", ".join(f"{c['읍면동']} {c['업종']}({c['달']})" for c in v["후보"][:4])
                 out.append(f"{label}: 확인이 필요한 구역 {v['후보 수']}곳 — {names}")
     if "budget_calc" in r and r["budget_calc"].local is not None:
         out += budget.summary_lines(r["budget_calc"].local[0])
-    if "data_summary" in r:
+    if "data_summary" in r and r["data_summary"].ok:
         v = r["data_summary"].ai_view
         tops = ", ".join(f"{t['순위']}위 {t['읍면동']}({t['비중%']}%)" for t in v["결제액 상위 읍면동(순위·비중%)"][:3])
         out += [f"탐나는전 {v['탐나는전 개월 수']}개월({v['탐나는전 기간']}), 카드 데이터 {v['카드 데이터 개월 수']}개월이 있습니다.",
@@ -163,9 +245,25 @@ def _template_answer(run: AgentRun) -> list[str]:
     return out or ["결과가 없습니다."]
 
 
-def run_basic(con, q: str, ctx: dict, note: str = "") -> AgentRun:
+HUB_CANNOT = ("공개 실데이터 화면에서는 예산 소진·확인 필요 구역·읍면동별 현황을 볼 수 없습니다. "
+              "탐나는전 파일을 올리거나 시험용 데이터로 시작해 주세요. "
+              "이 화면에서는 이용자 구성(도민·도외 내국인·외국인·법인)과 업종별 카드 소비를 물어볼 수 있습니다.")
+
+
+def hub_unsupported(q: str) -> bool:
+    if any(k in q for k in BUDGET_WORDS + SCREEN_WORDS):
+        return True
+    biz = any(b in q for b in public_data.biz_list())
+    return not biz and bool(re.search(r"[가-힣]{1,4}(?:동|읍|면)(?![가-힣])", q))
+
+
+def run_basic(con, q: str, ctx: dict, note: str = "", hub: bool = False) -> AgentRun:
     run = AgentRun(q, "기본 모드", note=note)
-    for name, args, thought in plan_basic(con, q):
+    if hub and hub_unsupported(q):
+        run.answer = [HUB_CANNOT]
+        run.steps.append(Step("공개 실데이터로는 답할 수 없는 질문이라 도구를 실행하지 않았습니다."))
+        return run
+    for name, args, thought in (plan_hub(q) if hub else plan_basic(con, q)):
         _execute(con, run, name, args, thought, ctx)
     run.answer = _template_answer(run)
     return run
@@ -173,19 +271,28 @@ def run_basic(con, q: str, ctx: dict, note: str = "") -> AgentRun:
 
 # ---------------------------------------------------------------------------
 # AI 모드
+def _context_hub() -> str:
+    ms = public_data.months()
+    return (f"[데이터] 제주데이터허브 공개 실데이터(카드) 월: {ms[0]}~{ms[-1]} / 이용자 구분: {', '.join(public_data.GROUPS)}"
+            f" / 업종 예: {', '.join(sorted(public_data.biz_list())[:15])}\n"
+            "[메모] 탐나는전 데이터는 올리지 않았습니다. 숫자는 도구 결과에서만 인용하세요.")
+
+
 def _context(con) -> str:
     ms = reports.months(con)
-    areas = reports.areas(con)[:20]
-    return (f"[데이터] 탐나는전 월: {ms[0]}~{ms[-1]} / 읍면동(결제액 순): {', '.join(areas)}\n"
+    areas = tools.safe_areas(con)[:20]
+    return (f"[데이터] 탐나는전 월: {ms[0]}~{ms[-1]} / 읍면동 예(가나다순): {', '.join(areas)}\n"
             "[메모] 숫자는 도구 결과에서만 인용하세요.")
 
 
-def run_ai(con, q: str, ctx: dict, log_path: Path | None = None) -> AgentRun:
+def run_ai(con, q: str, ctx: dict, log_path: Path | None = None, hub: bool = False) -> AgentRun:
     g = llm.Gemini(log_path)
     t = g.types
     run = AgentRun(q, "AI 모드")
-    decls = g.declarations(tools.SPECS)
-    contents = [t.Content(role="user", parts=[t.Part.from_text(text=f"{_context(con)}\n\n[질문] {q}")])]
+    specs = HUB_SPECS if hub else tools.SPECS
+    decls = g.declarations(specs)
+    context = _context_hub() if hub else _context(con)
+    contents = [t.Content(role="user", parts=[t.Part.from_text(text=f"{context}\n\n[질문] {q}")])]
     views: list = []
     runs = 0
     text = ""
@@ -201,8 +308,13 @@ def run_ai(con, q: str, ctx: dict, log_path: Path | None = None) -> AgentRun:
         parts = []
         for fc in calls[: MAX_TOOL_RUNS - runs]:
             args = dict(fc.args or {})
-            res = _execute(con, run, fc.name, args,
-                           f"AI가 '{tools.SPECS.get(fc.name, {}).get('title', fc.name)}'을(를) 골랐습니다.", ctx)
+            if hub and args.get("kind") not in reports.HUB_KINDS:     # 공개 실데이터 화면에서는 허브 보고서만
+                args["kind"] = "hub_biz" if args.get("area") in public_data.GROUPS else "hub_users"
+            elif fc.name == "make_report" and not args.get("kind"):
+                args["kind"] = "area"
+            name = fc.name if fc.name in specs else "_not_allowed"
+            res = _execute(con, run, name, args,
+                           f"AI가 '{specs.get(fc.name, {}).get('title', fc.name)}'을(를) 골랐습니다.", ctx)
             runs += 1
             safe = tools.ai_safe(res.ai_view)
             views.append(safe)
@@ -210,7 +322,11 @@ def run_ai(con, q: str, ctx: dict, log_path: Path | None = None) -> AgentRun:
         contents.append(t.Content(role="user", parts=parts))
 
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    bad = verifier.check(text, views) if views else verifier.numbers(text)
+    # 성공한 도구의 조건(기간·기준일·예산·적립률)만 근거로 더한다. 질문 속 숫자·SQL·실패한 호출의 값은 근거가 아니다.
+    keep = {"start", "end", "as_of", "budget_eok", "rate_pct"}
+    given = [{"조건": {k: (f"{v}억" if k == "budget_eok" else v) for k, v in res.args.items() if k in keep}}
+             for res in run.results.values() if res.ok]
+    bad = verifier.check(text, views + given) if views else verifier.numbers(text)
     if not lines:
         run.answer = _template_answer(run)
         run.steps.append(Step("AI 답변이 비어 있어 양식 문장으로 답합니다."))
@@ -218,19 +334,27 @@ def run_ai(con, q: str, ctx: dict, log_path: Path | None = None) -> AgentRun:
         run.answer = _template_answer(run)
         run.steps.append(Step(f"AI 답변의 숫자 {bad[:5]}가 도구 결과에 없어, 양식 문장으로 바꿨습니다(숫자 대조)."))
     else:
-        run.answer = lines
+        failed = [res.summary for res in run.results.values() if not res.ok and res.summary]
+        mr = run.results.get("make_report")
+        if not hub and mr is not None and mr.ok and mr.args.get("kind") in reports.HUB_KINDS:
+            lines = [f"[공개 실데이터] {ln}" for ln in lines]       # 올린 탐나는전 자료와 헷갈리지 않게
+        run.answer = [f"⚠️ {f}" for f in failed] + lines     # 도구가 실패했으면 그 이유를 먼저 보여 준다
         run.steps.append(Step("답변 속 숫자를 도구 결과와 대조했습니다: 모두 일치."))
     return run
 
 
-def ask(con, q: str, *, db_path=None, log_path: Path | None = None, use_ai: bool = True) -> AgentRun:
-    """질문 하나를 처리한다. AI 모드가 안 되면 기본 모드로 자동 전환."""
+def ask(con, q: str, *, db_path=None, log_path: Path | None = None, use_ai: bool = True,
+        hub: bool = False) -> AgentRun:
+    """질문 하나를 처리한다. AI 모드가 안 되면 기본 모드로 자동 전환.
+    hub=True: 업로드 없이 공개 실데이터만 있을 때(con 없음) — 허브 보고서 도구만 쓴다."""
     q = (q or "").strip()
     ctx = {"db_path": db_path, "cache": {}}    # cache: 한 질문 안에서 같은 계산을 다시 하지 않게
+    if hub and hub_unsupported(q):                 # 공개 데이터로 답할 수 없는 질문은 AI를 부르지 않는다
+        return run_basic(con, q, ctx, hub=True)
     if use_ai and llm.available():
         try:
-            return run_ai(con, q, ctx, log_path)
+            return run_ai(con, q, ctx, log_path, hub=hub)
         except llm.LLMUnavailable as e:
-            return run_basic(con, q, ctx, note=f"{e} → 기본 모드로 전환했습니다.")
+            return run_basic(con, q, ctx, note=f"{e} → 기본 모드로 전환했습니다.", hub=hub)
     reason = "AI 키가 없어 기본 모드로 실행했습니다." if use_ai else ""
-    return run_basic(con, q, ctx, note=reason)
+    return run_basic(con, q, ctx, note=reason, hub=hub)

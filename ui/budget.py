@@ -1,4 +1,4 @@
-"""③ 예산 전망 (제주 전체): 조건은 접어 두고 기본값으로 바로 계산한다."""
+"""③ 예산 소진 전망 (제주 전체): 조건은 접어 두고 기본값으로 바로 계산한다."""
 from __future__ import annotations
 
 from datetime import date
@@ -24,7 +24,8 @@ def _defaults(d_min: date, d_max: date) -> None:
     ss.setdefault("b_rate", budget.DEFAULT_RATE_PCT)
     if "b_asof" not in ss or not (d_min <= ss.b_asof <= d_max):
         ss.b_asof = budget.default_as_of(d_min, d_max)
-    ss.setdefault("b_start", date(ss.b_asof.year, 1, 1))
+    if "b_start" not in ss or ss.b_start > ss.b_asof:      # 시작일은 기준일을 따라간다
+        ss.b_start = date(ss.b_asof.year, 1, 1)
 
 
 def compute():
@@ -33,6 +34,8 @@ def compute():
     d_min, d_max = days.index[0].date(), days.index[-1].date()
     _defaults(d_min, d_max)
     ss = st.session_state
+    if ss.get("b_manual") and float(ss.get("b_remain", 0)) > float(ss.b_total):
+        ss.b_remain = float(ss.b_total)          # 남은 예산은 총 예산을 넘을 수 없다
     rem = float(ss.get("b_remain", 10.0)) * 1e8 if ss.get("b_manual") else None
     try:
         rb = budget.calculate(state.con(), ss.b_total * 1e8, ss.b_rate / 100, ss.b_asof, ss.b_start, rem, series=days)
@@ -54,12 +57,15 @@ def _inputs() -> None:
         days = budget.daily_totals(state.con())
         c3.date_input("기준일", min_value=days.index[0].date(), max_value=days.index[-1].date(), key="b_asof",
                       help="이 날까지의 데이터만 써서 계산합니다")
-        c4.date_input("적립 시작일", key="b_start", help="이 날부터 기준일까지 쓴 예산을 데이터에서 계산합니다")
+        c4.date_input("적립 시작일", key="b_start", max_value=ss.b_asof,
+                      help="이 날부터 기준일까지 쓴 예산을 데이터에서 계산합니다")
         m1, m2, _ = st.columns([1, 1, 2])
         manual = m1.checkbox("남은 예산을 직접 입력", key="b_manual")
         if manual:
             ss.setdefault("b_remain", 10.0)
-            m2.number_input("기준일의 남은 예산 (억 원)", min_value=0.0, step=1.0, key="b_remain")
+            ss.b_remain = min(float(ss.b_remain), float(ss.b_total))
+            m2.number_input("기준일의 남은 예산 (억 원)", min_value=0.0, max_value=float(ss.b_total), step=1.0,
+                            key="b_remain")
 
 
 def _chart(rb, events):
@@ -103,8 +109,9 @@ def section(rb, cmp_df, err, events) -> None:
         st.error(err)
         return
     k1, k2, k3 = st.columns(3)
-    card(k1, f"{rb.as_of:%Y.%m.%d} 기준 남은 예산", f"{rb.remaining / 1e8:,.1f}억 원",
-         f"총 {rb.budget / 1e8:,.0f}억 원 중 {rb.used / 1e8:,.1f}억 원 사용")
+    over = f" (예산보다 {(rb.used - rb.budget) / 1e8:,.1f}억 원 더 씀)" if rb.used > rb.budget else ""
+    card(k1, f"{rb.as_of:%Y.%m.%d} 기준 남은 예산", f"{max(rb.remaining, 0) / 1e8:,.1f}억 원",
+         f"총 {rb.budget / 1e8:,.0f}억 원 중 {rb.used / 1e8:,.1f}억 원 사용{over}")
     card(k2, "이미 소진된 날" if rb.already else "소진 예상일", budget.fmt_date(rb.dates.get("보통")), budget.range_text(rb))
     if rb.actual_date:
         diff = (rb.dates["보통"] - rb.actual_date).days if rb.dates.get("보통") else None

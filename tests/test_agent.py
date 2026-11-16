@@ -115,7 +115,7 @@ def test_query_tool_is_read_only(con, data_dir):
     bad = tools.run_tool(con, "query_data", {"sql": "DROP TABLE tb_local_currency"}, db_path=db)
     assert not bad.ok
     ok = tools.run_tool(con, "query_data", {"sql": "SELECT emd, SUM(cnt) cnt FROM vw_lc_daily GROUP BY emd"}, db_path=db)
-    assert ok.ok and set(ok.ai_view) == {"행 수", "컬럼"}          # AI에는 행 수·컬럼 이름만
+    assert ok.ok and set(ok.ai_view) == {"결과", "컬럼"}          # AI에는 결과 유무·컬럼 이름만
 
 
 def test_sql_error_text_never_reaches_ai(con, data_dir):
@@ -126,7 +126,7 @@ def test_sql_error_text_never_reaches_ai(con, data_dir):
     assert not any(ch.isdigit() for ch in res.ai_view["오류"])        # 숫자(합계)가 한 글자도 없어야 함
 
 
-@pytest.mark.parametrize("args", [{"budget_eok": "abc"}, {"budget_eok": 0}, {"rate_pct": -5}, {"rate_pct": None}])
+@pytest.mark.parametrize("args", [{"budget_eok": "abc"}, {"budget_eok": 0}, {"rate_pct": -5}, {"rate_pct": "칠"}])
 def test_budget_tool_rejects_bad_ai_args(con, args):
     """화면에서는 막히는 값이 AI 도구 호출로 들어와도 엉뚱한 소진일을 내지 않는다."""
     r = tools.run_tool(con, "budget_calc", args)

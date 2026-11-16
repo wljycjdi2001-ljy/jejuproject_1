@@ -42,8 +42,6 @@ def get_paths(data_dir: str | os.PathLike | None = None) -> Paths:
     return Paths(Path(base))
 
 
-CONFIG_DIR = ROOT / "config"
-
 # 원본 테이블 이름 (명세서 v13)
 LC_TABLE = "tb_local_currency"      # 1-32 탐나는전 이용 현황
 BC_TABLE = "tb_bc_jeju_emd_v02"     # 1-08 카드 이용 현황(읍면동)_v02

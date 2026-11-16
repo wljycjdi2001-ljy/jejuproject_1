@@ -1,4 +1,4 @@
-"""한 장 브리핑: 조건 한 줄 → 답 카드 3개 → ① 지금 어떤가 → ② 어디가 이상한가 → ③ 예산은 언제 바닥나나.
+"""한 장 브리핑: 조건 한 줄 → 답 카드 3개 → ① 이용 현황 → ② 확인 필요 구역 → ③ 예산 소진 전망.
 
 조건(지역·기간)은 맨 위에서 한 번만 고르고, ①·②가 함께 바뀐다. ③ 예산은 제주 전체 기준이다.
 """
@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 
+import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -43,19 +44,48 @@ def _filters(con):
     return region, start, end
 
 
+def _span(start: str, end: str) -> list[str]:
+    return [p.strftime("%Y%m") for p in pd.period_range(pd.Period(start, "M"), pd.Period(end, "M"), freq="M")]
+
+
+def _won(v: float) -> str:
+    return f"{v / 1e8:,.1f}억 원" if v >= 1e7 else f"{v / 1e4:,.0f}만 원"
+
+
+def _total(con, area, start, end):
+    """(결제액, 건수, 뺀 달 수). 건수 10 미만인 달은 뺀다 — 다른 달과 빼서 그 달 합계가 드러나지 않게."""
+    return con.execute(
+        "SELECT SUM(a) FILTER (WHERE c >= 10), SUM(c) FILTER (WHERE c >= 10), count(*) FILTER (WHERE c < 10) "
+        "FROM (SELECT ym, SUM(amount) a, SUM(cnt) c FROM vw_lc_daily "
+        "WHERE ym BETWEEN ? AND ? AND (? IS NULL OR emd = ?) GROUP BY ym)", [start, end, area, area]).fetchone()
+
+
 def _money(con, region, start, end):
-    """답 카드 ①: 기간 결제액과 작년 같은 기간 대비."""
+    """답 카드 ①: 기간 결제액과 작년 같은 기간 대비. 두 기간 중 빠진 달이 있으면 증감률을 내지 않는다."""
     area = None if region == reports.ALL else region
-    sql = ("SELECT SUM(amount) a, SUM(cnt) c FROM vw_lc_daily WHERE ym BETWEEN ? AND ? AND (? IS NULL OR emd = ?)")
-    a, c = con.execute(sql, [start, end, area, area]).fetchone()
-    prev = con.execute(sql, [f"{int(start[:4]) - 1}{start[4:]}", f"{int(end[:4]) - 1}{end[4:]}", area, area]).fetchone()
+    a, c, small = _total(con, area, start, end)
     if not a or (c or 0) < 10:
         return "10 미만", "건수가 적어 표시하지 않습니다"
-    ms = reports.months(con)
-    full_prev = f"{int(start[:4]) - 1}{start[4:]}" in ms
-    sub = (f"작년 같은 기간 대비 {(a / prev[0] - 1) * 100:+.1f}%" if full_prev and prev[0]
-           else f"월평균 {a / 1e8 / max(1, len([m for m in ms if start <= m <= end])):,.1f}억 원")
-    return f"{a / 1e8:,.1f}억 원", sub
+    have = set(reports.months(con))
+    cur = _span(start, end)
+    prev = _span(f"{int(start[:4]) - 1}{start[4:]}", f"{int(end[:4]) - 1}{end[4:]}")
+    miss_cur = [m for m in cur if m not in have]
+    miss_prev = [m for m in prev if m not in have]
+    if miss_cur:
+        more = "…" if len(miss_cur) > 3 else ""
+        return _won(a), f"⚠️ 이 기간에 빠진 달 {len(miss_cur)}개 ({', '.join(mlabel(m) for m in miss_cur[:3])}{more})"
+    if not miss_prev:
+        p, _, p_small = _total(con, area, prev[0], prev[-1])
+        if p and not small and not p_small:
+            return _won(a), f"작년 같은 기간 대비 {(a / p - 1) * 100:+.1f}%"
+    n_days = con.execute("SELECT count(DISTINCT d) FROM vw_lc_daily WHERE ym BETWEEN ? AND ?", [start, end]).fetchone()[0]
+    full = sum(pd.Period(m, "M").days_in_month for m in cur)
+    sub = f"월평균 {_won(a / max(1, len(cur) - small))}" if n_days >= full * 0.9 else f"자료가 있는 날 {n_days}일분 합계"
+    if 0 < len(miss_prev) < len(prev):
+        sub += f" · 작년 자료 {len(miss_prev)}개월이 없어 작년 대비는 계산하지 않음"
+    if small:
+        sub += f" · 건수 10 미만인 달 {small}개는 합계에서 뺌"
+    return _won(a), sub
 
 
 def _answer(col, label, value, sub, sec, lock=False):
@@ -157,19 +187,19 @@ def render(dq: dict, bc_months: int) -> None:
     # 답 카드 3개 + 종합 보고서
     a1, a2, a3 = st.columns(3)
     val, sub = _money(con, region, start, end)
-    _answer(a1, f"지금 어떤가 · {region} · {mlabel(start)}~{mlabel(end)}", val, sub, "report")
+    _answer(a1, f"이용 현황 · {region} · {mlabel(start)}~{mlabel(end)}", val, sub, "report")
     if sc["n"] is None:
-        _answer(a2, "어디가 이상한가", "판단 불가", "데이터가 부족합니다", "screen", lock=True)
+        _answer(a2, "확인 필요 구역", "판단 불가", "비교할 데이터가 부족합니다", "screen", lock=True)
     else:
         names = ", ".join(f"{c.읍면동} {c.업종}" for c in shown.head(2).itertuples())
-        _answer(a2, "어디가 이상한가", f"확인 필요 {sc['n']}곳",
+        _answer(a2, "확인 필요 구역", f"{sc['n']}곳",
                 (names + (" 외" if sc["n"] > 2 else "")) if sc["n"] else "이 조건에서는 없음", "screen", lock=True)
     if berr:
-        _answer(a3, "예산은 언제 바닥나나 · 제주 전체", "-", berr, "budget")
+        _answer(a3, "예산 소진 전망 · 제주 전체", "-", berr, "budget")
     else:
-        _answer(a3, "예산은 언제 바닥나나 · 제주 전체",
+        _answer(a3, "예산 소진 전망 · 제주 전체",
                 ("이미 소진" if rb.already else B.fmt_date(rb.dates.get("보통"))),
-                f"남은 예산 {rb.remaining / 1e8:,.1f}억 원 · 적립률 {rb.rate * 100:g}%", "budget")
+                f"남은 예산 {max(rb.remaining, 0) / 1e8:,.1f}억 원 · 적립률 {rb.rate * 100:g}%", "budget")
     if not berr:
         doc = state.cached("briefing", (r.kind, r.title, r.period, focus, tuple(sc["lines"]), rb.as_of, rb.start,
                                         rb.budget, rb.rate, rb.remaining),
@@ -177,23 +207,24 @@ def render(dq: dict, bc_months: int) -> None:
         b1, b2 = st.columns([1.3, 3], vertical_alignment="center")
         b1.download_button("📄 종합 보고서 받기 (Word)", doc, type="primary", use_container_width=True,
                            file_name=f"탐나는전_브리핑_{region}_{start}_{end}.docx")
-        b2.caption("①현황 + ②확인 필요 구역 **개수** + ③예산 전망을 한 문서로 묶습니다. "
+        b2.caption("①이용 현황 + ②확인 필요 구역 **개수** + ③예산 소진 전망을 한 문서로 묶습니다. "
                    "반출 신청 가능한 형태만 넣습니다(구역 이름·세부 흐름은 센터 안 화면 전용).")
 
     st.divider()
     _anchor("report")
-    st.markdown(f"### ① 지금 어떤가 — {r.title.split(' — ')[0]} · {region} · {mlabel(start)} ~ {mlabel(end)}")
+    st.markdown(f"### ① 이용 현황 — {region} · {mlabel(start)} ~ {mlabel(end)}")
+    st.caption("결제가 얼마나, 어디서 쓰였나. 아래에서 보는 기준(업종·전통시장·동네·배달앱)을 바꿀 수 있습니다.")
     _view(region)
     _report_section(r, focus, opts)
 
     st.divider()
     _anchor("screen")
-    st.markdown(f"### ② 어디가 이상한가 — {region} · {mlabel(start)} ~ {mlabel(end)}")
-    st.caption("⛔ 세부 구역·결제 채널이 들어 있어 센터 안 화면에서만 볼 수 있습니다. 종합 보고서에는 개수만 들어갑니다.")
+    st.markdown(f"### ② 확인 필요 구역 — {region} · {mlabel(start)} ~ {mlabel(end)}")
+    st.caption("평소보다 결제가 크게 늘어난 곳입니다. **부정 여부를 판단한 것이 아니라** 현장 확인 후보입니다.  \n⛔ 세부 구역·결제 채널이 들어 있어 센터 안 화면에서만 볼 수 있습니다. 종합 보고서에는 개수만 들어갑니다.")
     screen.section(sres, shown, region)
 
     st.divider()
     _anchor("budget")
-    st.markdown("### ③ 예산은 언제 바닥나나 — 제주 전체")
-    st.caption("적립 예산은 제주 전체 하나이므로 위의 지역·기간과 상관없이 계산합니다.")
+    st.markdown("### ③ 예산 소진 전망 — 제주 전체")
+    st.caption("이대로 가면 적립 예산이 언제 바닥나는지 계산합니다. 적립 예산은 제주 전체 하나이므로 위의 지역·기간과 상관없이 계산합니다.")
     budget.section(rb, cmp_df, berr, events)

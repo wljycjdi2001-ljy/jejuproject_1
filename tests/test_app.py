@@ -24,7 +24,7 @@ def _btn(at, text):
 def test_briefing_shows_all_three_and_cleans_up():
     at = _start()
     md = " ".join(m.value for m in at.markdown)
-    for title in ("① 지금 어떤가", "② 어디가 이상한가", "③ 예산은 언제 바닥나나"):
+    for title in ("① 이용 현황", "② 확인 필요 구역", "③ 예산 소진 전망"):
         assert title in md
     assert "제주 전체" in at.session_state.report.title
     assert len(at.session_state.screen.candidates) == 4

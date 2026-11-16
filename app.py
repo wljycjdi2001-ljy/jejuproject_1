@@ -4,8 +4,8 @@
   [머리글]  TamnaWatch · 지금 쓰는 데이터 · 다른 파일 / 작업 종료
   [질문창]  🤖 무엇이든 물어보세요
   [조건]    지역 · 기간 (한 번만 고름)
-  [답 카드] 지금 어떤가 | 어디가 이상한가 | 예산은 언제 바닥나나  + 종합 보고서 받기
-  [자세히]  ① 현황 → ② 확인이 필요한 구역 → ③ 예산 전망
+  [답 카드] 이용 현황 | 확인 필요 구역 | 예산 소진 전망  + 종합 보고서 받기
+  [자세히]  ① 이용 현황 → ② 확인 필요 구역 → ③ 예산 소진 전망
 
 실행: streamlit run app.py   (Windows는 run.bat, macOS는 run.sh)
 """
@@ -60,7 +60,7 @@ if built or hub_only:
             if st.button("시험용 데이터로 둘러보기", use_container_width=True, key="again_demo"):
                 landing.start_demo()
     else:
-        b1.button("← 처음으로", use_container_width=True, on_click=lambda: st.session_state.pop("hub_only", None))
+        b1.button("← 처음으로", use_container_width=True, on_click=state.reset_results)
     b2.button("🧹 작업 종료", on_click=state.end_session, use_container_width=True,
               help="올린 데이터와 결과를 모두 지웁니다. 센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요.")
 
@@ -69,6 +69,8 @@ if "flash" in st.session_state:
     getattr(st, kind)(msg)
 
 if hub_only:
+    agent.ask_box(hub=True)
+    agent.panel()
     report.render(hub_only=True)
     st.stop()
 if not built:

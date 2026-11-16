@@ -31,7 +31,10 @@ def test_biz_report_and_word_cite_hub_source():
     assert "제주데이터허브" in text and "탐나는전" not in text
 
 
-def test_unknown_target_falls_back_to_all():
+def test_unknown_target_is_rejected_not_replaced():
+    """모르는 업종 이름을 '전체'로 몰래 바꾸지 않고 이유와 함께 실패한다. 앞뒤 빈칸은 무시한다."""
     from src.agent import tools
     res = tools.run_tool(None, "make_report", {"kind": "hub_users", "area": "없는업종"})
-    assert res.ok and res.args["area"] is None
+    assert not res.ok and "찾지 못했습니다" in res.summary
+    biz = tools.public_data.biz_list()[0]
+    assert tools.run_tool(None, "make_report", {"kind": "hub_users", "area": f"{biz} "}).ok
