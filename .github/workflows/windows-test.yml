@@ -36,6 +36,8 @@ jobs:
 
       - name: 한글 글꼴 그래프 확인 (글자가 깨지면 실패)
         shell: python
+        env:
+          PYTHONPATH: ${{ github.workspace }}
         run: |
           import warnings
           from pathlib import Path
