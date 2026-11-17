@@ -65,7 +65,7 @@ def _money(con, region, start, end):
     area = None if region == reports.ALL else region
     a, c, small = _total(con, area, start, end)
     if not a or (c or 0) < 10:
-        return "10 미만", "건수가 적어 표시하지 않습니다"
+        return "10 미만", "건수가 적어 표시하지 않습니다", None
     have = set(reports.months(con))
     cur = _span(start, end)
     prev = _span(f"{int(start[:4]) - 1}{start[4:]}", f"{int(end[:4]) - 1}{end[4:]}")
@@ -73,11 +73,11 @@ def _money(con, region, start, end):
     miss_prev = [m for m in prev if m not in have]
     if miss_cur:
         more = "…" if len(miss_cur) > 3 else ""
-        return _won(a), f"⚠️ 이 기간에 빠진 달 {len(miss_cur)}개 ({', '.join(mlabel(m) for m in miss_cur[:3])}{more})"
+        return _won(a), f"⚠️ 이 기간에 빠진 달 {len(miss_cur)}개 ({', '.join(mlabel(m) for m in miss_cur[:3])}{more})", None
     if not miss_prev:
         p, _, p_small = _total(con, area, prev[0], prev[-1])
         if p and not small and not p_small:
-            return _won(a), f"작년 같은 기간 대비 {(a / p - 1) * 100:+.1f}%"
+            return _won(a), "작년 같은 기간 대비", (a / p - 1) * 100
     n_days = con.execute("SELECT count(DISTINCT d) FROM vw_lc_daily WHERE ym BETWEEN ? AND ?", [start, end]).fetchone()[0]
     full = sum(pd.Period(m, "M").days_in_month for m in cur)
     sub = f"월평균 {_won(a / max(1, len(cur) - small))}" if n_days >= full * 0.9 else f"자료가 있는 날 {n_days}일분 합계"
@@ -85,15 +85,24 @@ def _money(con, region, start, end):
         sub += f" · 작년 자료 {len(miss_prev)}개월이 없어 작년 대비는 계산하지 않음"
     if small:
         sub += f" · 건수 10 미만인 달 {small}개는 합계에서 뺌"
-    return _won(a), sub
+    return _won(a), sub, None
 
 
-def _answer(col, label, value, sub, sec, lock=False):
+def _answer(col, label, value, sub, sec, lock=False, delta=None):
+    """답 카드: 무엇의 값인지(라벨) → 큰 값 → 증감(▲파랑/▼빨강) 또는 보조 설명."""
     with col.container(border=True):
-        st.caption(label + (" · 🔒 센터 안 화면 전용" if lock else ""))
+        st.markdown(f"<div class='tw-label'>{html.escape(label)}{' · 🔒 센터 안 화면 전용' if lock else ''}</div>",
+                    unsafe_allow_html=True)
         st.markdown(f"<div class='tw-big'>{html.escape(str(value))}</div>", unsafe_allow_html=True)
-        st.caption(sub or " ")
-        st.markdown(f"<a href='#{SEC[sec]}' style='font-size:.88rem;text-decoration:none'>자세히 보기 ↓</a>",
+        if delta is not None:
+            flat = round(delta, 1) == 0
+            color, arrow = ("#6B7280", "") if flat else ("#1F6F8B", "▲ ") if delta > 0 else ("#B91C1C", "▼ ")
+            st.markdown(f"<div class='tw-delta' style='color:{color}'>"
+                        f"{arrow}{abs(delta):.1f}% <span>{html.escape(sub)}</span></div>",
+                        unsafe_allow_html=True)
+        else:
+            st.caption(sub or " ")
+        st.markdown(f"<a href='#{SEC[sec]}' style='font-size:.95rem;text-decoration:none'>자세히 보기 ↓</a>",
                     unsafe_allow_html=True)
 
 
@@ -141,7 +150,7 @@ def _report_section(r, focus, opts):
     g1, g2 = st.columns([3, 2])
     with g1:
         if len(opts) > 1:
-            st.columns([1, 1.6])[0].selectbox("색으로 강조할 구분", opts, key="r_focus")
+            st.columns([1, 1.6])[0].selectbox(f"자세히 볼 {reports.NOUN.get(r.kind, '구분')}", opts, key="r_focus")
         report.monthly_chart(r, focus)
     with g2:
         report.share_chart(r, focus)
@@ -158,8 +167,8 @@ def _report_section(r, focus, opts):
                            mime="image/png", use_container_width=True)
     d3.download_button("📊 비중·증감률 표 (엑셀)", files["xlsx"], file_name=f"비중증감률_{r.kind}_{p0}_{p1}.xlsx",
                        use_container_width=True)
-    with st.expander("비중·증감률 표 보기"):
-        st.dataframe(r.applied.rename(columns={"ym": "월"}), hide_index=True, use_container_width=True)
+    with st.expander(f"비중·증감률 표 보기 ({reports.NOUN.get(r.kind, '구분')} × 달)", expanded=False):
+        report.ratio_table(r, "brief")
 
 
 def render(dq: dict, bc_months: int) -> None:
@@ -186,24 +195,30 @@ def render(dq: dict, bc_months: int) -> None:
 
     # 답 카드 3개 + 종합 보고서
     a1, a2, a3 = st.columns(3)
-    val, sub = _money(con, region, start, end)
-    _answer(a1, f"이용 현황 · {region} · {mlabel(start)}~{mlabel(end)}", val, sub, "report")
+    val, sub, delta = _money(con, region, start, end)
+    _answer(a1, f"① 결제액 · {region} · {mlabel(start)}~{mlabel(end)}", val, sub, "report", delta=delta)
     if sc["n"] is None:
-        _answer(a2, "확인 필요 구역", "판단 불가", "비교할 데이터가 부족합니다", "screen", lock=True)
+        _answer(a2, "② 확인 필요 구역", "판단 불가", "비교할 데이터가 부족합니다", "screen", lock=True)
     else:
         names = ", ".join(f"{c.읍면동} {c.업종}" for c in shown.head(2).itertuples())
-        _answer(a2, "확인 필요 구역", f"{sc['n']}곳",
+        _answer(a2, "② 확인 필요 구역", f"{sc['n']}곳",
                 (names + (" 외" if sc["n"] > 2 else "")) if sc["n"] else "이 조건에서는 없음", "screen", lock=True)
     if berr:
-        _answer(a3, "예산 소진 전망 · 제주 전체", "-", berr, "budget")
+        _answer(a3, "③ 예산 소진 예상일 · 제주 전체", "-", berr, "budget")
     else:
-        _answer(a3, "예산 소진 전망 · 제주 전체",
+        _answer(a3, f"③ 예산 소진 예상일 · {rb.as_of:%Y.%m.%d} 기준",
                 ("이미 소진" if rb.already else B.fmt_date(rb.dates.get("보통"))),
-                f"남은 예산 {max(rb.remaining, 0) / 1e8:,.1f}억 원 · 적립률 {rb.rate * 100:g}%", "budget")
+                f"남은 예산 {max(rb.remaining, 0) / 1e8:,.1f}억 원 · 적립률 {rb.rate * 100:g}% · 제주 전체", "budget")
     if not berr:
+        delta_txt = f" (작년 같은 기간 대비 {delta:+.1f}%)" if delta is not None else (f" ({sub})" if sub else "")
+        headline = [f"① 결제액 ({region}, {mlabel(start)}~{mlabel(end)}): {val}{delta_txt}",
+                    "② 확인 필요 구역: " + ("판단 불가(비교할 데이터 부족)" if sc["n"] is None else
+                                       f"{sc['n']}곳 — 구역 이름은 센터 안 화면에서만 확인"),
+                    f"③ 예산 소진 예상일 ({rb.as_of:%Y.%m.%d} 기준, 적립률 {rb.rate * 100:g}%): "
+                    + ("이미 소진" if rb.already else B.fmt_date(rb.dates.get("보통")))]
         doc = state.cached("briefing", (r.kind, r.title, r.period, focus, tuple(sc["lines"]), rb.as_of, rb.start,
-                                        rb.budget, rb.rate, rb.remaining),
-                           lambda: documents.briefing_docx(r, focus, sc, rb, cmp_df, events))
+                                        rb.budget, rb.rate, rb.remaining, tuple(headline)),
+                           lambda: documents.briefing_docx(r, focus, sc, rb, cmp_df, events, headline))
         b1, b2 = st.columns([1.3, 3], vertical_alignment="center")
         b1.download_button("📄 종합 보고서 받기 (Word)", doc, type="primary", use_container_width=True,
                            file_name=f"탐나는전_브리핑_{region}_{start}_{end}.docx")

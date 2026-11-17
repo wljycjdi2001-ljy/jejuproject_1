@@ -50,6 +50,7 @@ class ReportResult:
     period_share: pd.DataFrame | None = None   # 구분, 비중(%) — 기간 전체 비중(응용집계, 가림 적용)
     highlight: tuple[str, str, float] | None = None   # 가장 크게 변한 (월, 구분, 전월 대비 %)
     source: str = LC_SOURCE
+    year_share: pd.DataFrame | None = None     # year, 구분, 비중(%) — 해마다의 비중(가림 적용)
 
 
 def months(con, kind: str | None = None) -> list[str]:
@@ -70,6 +71,8 @@ def areas(con, kind: str | None = None) -> list[str]:
 
 TARGET_LABEL = {"area": "읍면동", "hub_users": "업종", "hub_biz": "이용자"}
 LC_KINDS = ["area", "market", "urban_rural", "delivery"]
+NOUN = {"area": "업종", "market": "시장", "urban_rural": "지역", "delivery": "결제 수단",
+        "hub_users": "이용자", "hub_biz": "업종"}     # 문장·표에서 '구분' 대신 쓰는 말
 VIEW_LABEL = {"area": "업종", "market": "전통시장", "urban_rural": "동·읍·면", "delivery": "배달앱"}
 
 
@@ -166,8 +169,9 @@ def _applied(df: pd.DataFrame, masked: pd.Series, start: str, end: str) -> pd.Da
 
 
 def _bullets(applied: pd.DataFrame, masked: pd.Series, df: pd.DataFrame,
-             hl: tuple[str, str, float] | None) -> list[str]:
-    """숫자는 모두 위 표에서 가져온다(가린 칸은 쓰지 않음)."""
+             hl: tuple[str, str, float] | None, kind: str = "") -> list[str]:
+    """숫자는 모두 위 표에서 가져온다(가린 칸은 쓰지 않음). 짧게: '무엇: 값' 꼴."""
+    noun = NOUN.get(kind, "구분")
     out: list[str] = []
     last = df["ym"].max()
     ok = ~masked
@@ -175,17 +179,16 @@ def _bullets(applied: pd.DataFrame, masked: pd.Series, df: pd.DataFrame,
     if not cur.empty:
         top = cur.iloc[0]
         share = applied.loc[top.name, "비중(%)"]
-        label = "기타를 뺀 결제액 1위" if df["구분"].isin(RESIDUAL).any() else "결제액 1위"
-        out.append(f"{_ym(last)} {label}는 '{top['구분']}'이며 비중은 {share}%입니다.")
+        out.append(f"{_ym(last)} 결제액 1위 {noun}: {top['구분']} (비중 {share}%)")
     if hl:
-        out.append(f"가장 크게 변한 곳은 {_ym(hl[0])} '{hl[1]}'으로, 전월 대비 {hl[2]:+.1f}%입니다.")
+        out.append(f"가장 크게 변한 달: {_ym(hl[0])} {hl[1]}, 결제액 전월 대비 {hl[2]:+.1f}%")
     first = df["ym"].min()
     if first != last:
         tot = df.groupby("ym")["결제액"].sum()      # 전체 합계: 가린 칸의 합이 10 이상이라 역산 불가
         n = df.groupby("ym")["건수"].sum()
         if tot.get(first, 0) > 0 and n.get(first, 0) >= THRESHOLD and n.get(last, 0) >= THRESHOLD:
             g = (tot[last] / tot[first] - 1) * 100
-            out.append(f"전체 결제액은 {_ym(first)} 대비 {_ym(last)}에 {g:+.1f}% 변했습니다.")
+            out.append(f"전체 결제액: {_ym(first)} → {_ym(last)} {g:+.1f}%")
         share = df["결제액"] / df.groupby("ym")["결제액"].transform("sum") * 100
         both = df.assign(share=share)[ok & df["ym"].isin([first, last])]
         piv = both.pivot_table(index="구분", columns="ym", values="share")
@@ -193,7 +196,7 @@ def _bullets(applied: pd.DataFrame, masked: pd.Series, df: pd.DataFrame,
             diff = (piv[last] - piv[first]).dropna()
             if not diff.empty and round(diff.max(), 1) > 0:
                 up = diff.idxmax()
-                out.append(f"비중이 가장 많이 늘어난 구분은 '{up}'({diff[up]:+.1f}%p)입니다.")
+                out.append(f"비중이 가장 늘어난 {noun}: {up} ({diff[up]:+.1f}%p, {_ym(first)} → {_ym(last)})")
     if masked.any():
         out.append(f"10 미만이거나 역산될 수 있는 {int(masked.sum())}개 칸은 '{MASK}'로 가렸습니다.")
     return out
@@ -210,20 +213,34 @@ def _highlight(df, applied, masked) -> tuple[str, str, float] | None:
     return (big["ym"], big["구분"], g) if abs(g) >= 20 else None
 
 
-def _period_share(df: pd.DataFrame, masked: pd.Series | None = None) -> pd.DataFrame:
-    """기간 전체 비중. 표에서 한 달이라도 가린 구분은 기간 비중도 가린다(가린 칸이 비중으로 드러나지 않게)."""
+def _period_share(df: pd.DataFrame, masked: pd.Series | None = None, extra: set | None = None) -> pd.DataFrame:
+    """기간 전체 비중. 표에서 한 달이라도 가린 구분은 기간 비중도 가린다(가린 칸이 비중으로 드러나지 않게).
+
+    extra: 함께 가릴 구분(연도별 비중에서 '기간 전체'에서 가린 구분을 똑같이 가릴 때).
+    """
     p = df.groupby("구분", as_index=False)[["결제액", "건수"]].sum()
     pm, _ = suppress(p, ["건수"], ["결제액"])
     hidden = is_masked(pm["건수"])
     if masked is not None and masked.any():
         hidden |= p["구분"].isin(set(df.loc[masked.values, "구분"]))
-        if hidden.sum() == 1 and (~hidden).any():          # 하나만 가리면 100%에서 빼서 드러나므로 하나 더
-            hidden.loc[p.loc[~hidden, "결제액"].idxmin()] = True
+    if extra:
+        hidden |= p["구분"].isin(extra)
+    if hidden.sum() == 1 and (~hidden).any():              # 하나만 가리면 100%에서 빼서 드러나므로 하나 더
+        hidden.loc[p.loc[~hidden, "결제액"].idxmin()] = True
     p["비중(%)"] = (p["결제액"] / p["결제액"].sum() * 100).round(1).astype(object)
     p.loc[hidden, "비중(%)"] = MASK_SECONDARY
     # 큰 순서, '기타'류는 맨 끝
     order = p.assign(_r=p["구분"].isin(RESIDUAL)).sort_values(["_r", "결제액"], ascending=[True, False])
     return order[["구분", "비중(%)"]]
+
+
+def _year_share(df: pd.DataFrame, masked: pd.Series, period_hidden: set | None = None) -> pd.DataFrame:
+    """해마다의 비중. 기간 비중과 같은 가림 규칙을 해마다 적용하고, '기간 전체'에서 가린 구분은 해마다도 가린다."""
+    out = []
+    for y, g in df.groupby(df["ym"].str[:4]):
+        ps = _period_share(g, masked.loc[g.index], period_hidden)
+        out.append(ps.assign(year=y))
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["year", "구분", "비중(%)"])
 
 
 def _ym(ym: str) -> str:
@@ -254,6 +271,101 @@ def build_report(con, kind: str, start: str, end: str, area: str | None = None) 
     masked = is_masked(masked_df["건수"])
     applied = _applied(df, masked, start, end)
     hl = _highlight(df, applied, masked)
-    return ReportResult(kind, title, (start, end), masked_df, applied, _bullets(applied, masked, df, hl), rep.notes,
-                        all_masked=not rep.ok, period_share=_period_share(df, masked), highlight=hl,
-                        source=public_data.SOURCE if kind in HUB_KINDS else LC_SOURCE)
+    ps = _period_share(df, masked)
+    ps_hidden = set(ps.loc[is_masked(ps["비중(%)"]), "구분"])
+    return ReportResult(kind, title, (start, end), masked_df, applied, _bullets(applied, masked, df, hl, kind), rep.notes,
+                        all_masked=not rep.ok, period_share=ps, highlight=hl,
+                        source=public_data.SOURCE if kind in HUB_KINDS else LC_SOURCE,
+                        year_share=_year_share(df, masked, ps_hidden))
+
+
+# ---------------------------------------------------------------------------
+# 보기 좋은 표: 줄 = 구분(기간 비중이 큰 순서, '기타'류는 맨 아래), 칸 = 달 또는 해
+def _ylabel(ym: str) -> str:
+    return f"{ym[2:4]}.{ym[4:]}"
+
+
+def _cell(v):
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return "-"
+    return v
+
+
+def _row_order(r: ReportResult) -> list[str]:
+    """순위 있는 구분(큰 순서) → 가린 구분 → '기타'류. 가린 구분을 결제액 순서 사이에 두면 위치로 비중 범위가 드러난다."""
+    ps = r.period_share
+    if ps is None:
+        cats = list(dict.fromkeys(r.applied["구분"]))
+        return [c for c in cats if c not in RESIDUAL] + [c for c in cats if c in RESIDUAL]
+    hid = set(ps.loc[is_masked(ps["비중(%)"]), "구분"])
+    cats = list(ps["구분"])
+    shown = [c for c in cats if c not in RESIDUAL and c not in hid]
+    hidden = sorted(c for c in cats if c not in RESIDUAL and c in hid)      # 가나다 순(크기 순서를 드러내지 않음)
+    return shown + hidden + [c for c in cats if c in RESIDUAL]
+
+
+def _ranks(r: ReportResult, order: list[str]) -> dict:
+    """기간 전체 비중 순위('기타'류와 가린 구분은 순위 없음)."""
+    ps = r.period_share.set_index("구분")["비중(%)"] if r.period_share is not None else pd.Series(dtype=object)
+    ok = [c for c in order if c not in RESIDUAL and not isinstance(ps.get(c), str) and ps.get(c) is not None]
+    return {c: i for i, c in enumerate(ok, 1)}
+
+
+def wide_table(r: ReportResult, value: str = "비중(%)") -> pd.DataFrame:
+    """월별 가로 표. value: '비중(%)' 또는 '전월 대비(%)'. 가린 칸은 '비공개', 값 없음은 '-'."""
+    order = _row_order(r)
+    months = list(dict.fromkeys(r.applied["ym"]))
+    a = r.applied.set_index(["구분", "ym"])[value]
+    rank = _ranks(r, order)
+    ps = r.period_share.set_index("구분")["비중(%)"] if r.period_share is not None else {}
+    rows = []
+    for c in order:
+        row = {"순위": rank.get(c, "-"), NOUN.get(r.kind, "구분"): c}
+        if value == "비중(%)":
+            row["기간 전체"] = _cell(ps.get(c)) if len(ps) else "-"
+        for m in months:
+            row[_ylabel(m)] = _cell(a.get((c, m)))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def year_months(r: ReportResult) -> dict[str, list[int]]:
+    """해마다 보고서 기간에 든 달(1~12)."""
+    out: dict[str, list[int]] = {}
+    for m in dict.fromkeys(r.applied["ym"]):
+        out.setdefault(m[:4], []).append(int(m[4:]))
+    return {y: sorted(v) for y, v in out.items()}
+
+
+def _year_label(y: str, ms: list[int]) -> str:
+    """'2024년'(1~12월 모두) 또는 '2023년(11~12월)'처럼 든 달을 함께 적는다."""
+    if ms == list(range(1, 13)):
+        return f"{y}년"
+    return f"{y}년({ms[0]}월)" if len(ms) == 1 else f"{y}년({ms[0]}~{ms[-1]}월)"
+
+
+def yearly_table(r: ReportResult) -> pd.DataFrame:
+    """해마다의 비중(%)과 작년 대비(%p). 가림 규칙은 기간 비중과 같다(build_report에서 계산해 둔 r.year_share).
+
+    작년 대비는 두 해에 '같은 달'이 들어 있을 때만 계산한다(예: 23년 11~12월과 24년 1~2월은 계절이 달라 비교하지 않음).
+    """
+    order = _row_order(r)
+    ys = r.year_share if r.year_share is not None else pd.DataFrame(columns=["year", "구분", "비중(%)"])
+    years = sorted(set(ys["year"]))
+    ym = year_months(r)
+    v = ys.set_index(["구분", "year"])["비중(%)"]
+    rank = _ranks(r, order)
+    rows = []
+    for c in order:
+        row = {"순위": rank.get(c, "-"), NOUN.get(r.kind, "구분"): c}
+        for i, y in enumerate(years):
+            cur = _cell(v.get((c, y)))
+            row[_year_label(y, ym.get(y, []))] = cur
+            if i and ym.get(y) == ym.get(years[i - 1]):
+                prv = _cell(v.get((c, years[i - 1])))
+                if isinstance(cur, str) or isinstance(prv, str):
+                    row[f"{y} 작년 대비(%p)"] = MASK_SECONDARY if MASK_SECONDARY in (cur, prv) else "-"
+                else:
+                    row[f"{y} 작년 대비(%p)"] = round(float(cur) - float(prv), 1)
+        rows.append(row)
+    return pd.DataFrame(rows)

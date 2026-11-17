@@ -48,7 +48,9 @@ def test_documents_have_no_simple_totals_in_excel(data_dir):
     con = _db(data_dir)
     r = build_report(con, "market", "202401", "202406")
     x = pd.read_excel(io.BytesIO(applied_xlsx(r)), sheet_name=None)
-    assert "결제액" not in x["비중·증감률"].columns and "건수" not in x["비중·증감률"].columns
+    for sheet in x.values():                      # 어느 시트에도 금액·건수(단순집계)가 없다
+        assert "결제액" not in sheet.columns and "건수" not in sheet.columns
+    assert list(x)[:3] == ["비중(월별)", "전월 대비(월별)", "연도별"]
     doc = Document(io.BytesIO(report_docx(r)))
     text = "\n".join(p.text for p in doc.paragraphs)
     assert "제주빅데이터센터" in text and "검토" in text

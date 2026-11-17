@@ -22,7 +22,7 @@ def test_backtest_close_to_actual(con):
 
 def test_lower_rate_runs_out_later(con):
     t = B.compare_rates(con, 154e8, [0.05, 0.10], date(2024, 6, 30))
-    assert t.loc[0, "남은 일수"] > t.loc[1, "남은 일수"]
+    assert t.loc[0, "기준일부터 남은 날"] > t.loc[1, "기준일부터 남은 날"]
 
 
 def test_short_history_gives_single_scenario(con):

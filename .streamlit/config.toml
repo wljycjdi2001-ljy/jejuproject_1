@@ -11,5 +11,6 @@ gatherUsageStats = false       # 외부로 사용 통계를 보내지 않음
 
 [theme]
 base = "light"
+baseFontSize = 17              # 기본 글씨 16→17px (센터 PC 1920×1080에서 한 단계 크게)
 primaryColor = "#1F6F8B"
 textColor = "#1F2933"

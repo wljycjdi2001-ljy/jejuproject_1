@@ -82,20 +82,21 @@ def _chart(rb, events):
             fig.add_trace(go.Scatter(x=g["d"], y=g["남은 예산(억 원)"], mode="lines", name=label,
                                      line=dict(color=SCENARIO[name], width=2.5, dash=dash)))
     # 글자는 선 아래 빈 곳(왼쪽 아래)에 두고 가는 선으로 점과 잇는다(내려받는 그림과 같은 배치)
-    marks = [(rb.dates.get("보통"), "예상 소진", MAIN, -190, 48), (rb.actual_date, "실제 소진", SCENARIO["실제(데이터)"], -190, 20)]
-    for d, label, color, ax, ay in marks:
+    marks = [(rb.dates.get("보통"), "소진 예상", MAIN, -200, 60, 16, 18),
+             (rb.actual_date, "실제 소진", SCENARIO["실제(데이터)"], -200, 22, 11, 14)]
+    for d, label, color, ax, ay, size, fsize in marks:
         if d and not rb.already:
             fig.add_trace(go.Scatter(x=[pd.Timestamp(d)], y=[0], mode="markers", showlegend=False,
-                                     marker=dict(color=color, size=10), hoverinfo="skip"))
-            fig.add_annotation(x=pd.Timestamp(d), y=0, text=f"<b>{label} {d:%y.%m.%d}</b>", showarrow=True,
-                               arrowcolor=color, arrowwidth=1, arrowhead=0, xanchor="right", ax=ax, ay=-ay,
-                               font=dict(color=color, size=12), bgcolor="rgba(255,255,255,0.85)")
+                                     marker=dict(color=color, size=size), hoverinfo="skip"))
+            fig.add_annotation(x=pd.Timestamp(d), y=0, text=f"<b>{label} {d:%Y.%m.%d}</b>", showarrow=True,
+                               arrowcolor=color, arrowwidth=1.5, arrowhead=0, xanchor="right", ax=ax, ay=-ay,
+                               font=dict(color=color, size=fsize), bgcolor="rgba(255,255,255,0.9)")
     lo, hi = rb.curve["d"].min(), rb.curve["d"].max()
     for ev in events.itertuples():
         if lo <= ev.date <= hi and "중단" in ev.event:
             fig.add_vline(x=ev.date, line=dict(color=RED, dash="dashdot", width=1))
             fig.add_annotation(x=ev.date, y=1, yref="paper", showarrow=False, xanchor="left",
-                               text=f" 보도된 적립 중단 {ev.date:%m.%d}", font=dict(color=RED, size=11))
+                               text=f" 보도된 적립 중단 {ev.date:%m.%d}", font=dict(color=RED, size=14))
     fig.add_hline(y=0, line_color="#9CA3AF", line_width=1)
     fig.update_layout(title="적립 예산 남은 금액 (억 원)")
     fig = date_axis(base(fig, 380))

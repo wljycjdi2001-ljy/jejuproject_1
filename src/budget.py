@@ -228,7 +228,7 @@ def compare_rates(con, budget: float, rates: list[float], as_of: date, start: da
         d = res.dates.get("보통")
         if res.already:
             out.append({"적립률": f"{r * 100:g}%", "소진 예상일": f"이미 소진({res.already:%Y.%m.%d})",
-                        "남은 일수": 0, "범위": "-"})
+                        "기준일부터 남은 날": 0, "범위": "-"})
             continue
         rng = "-"
         if res.has_range and res.dates.get("빠름") and res.dates.get("느림"):
@@ -236,7 +236,7 @@ def compare_rates(con, budget: float, rates: list[float], as_of: date, start: da
             rng = f"{a:%m.%d}" if a == b else f"{a:%m.%d}~{b:%m.%d}" if a.year == b.year else f"{a:%y.%m.%d}~{b:%y.%m.%d}"
         out.append({"적립률": f"{r * 100:g}%",
                     "소진 예상일": d.strftime("%Y.%m.%d") if d else "2년 안 소진 안 됨",
-                    "남은 일수": (d - as_of).days if d else None,
+                    "기준일부터 남은 날": (d - as_of).days if d else None,
                     "범위": rng})
     return pd.DataFrame(out)
 

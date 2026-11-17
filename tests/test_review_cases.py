@@ -131,7 +131,7 @@ def test_06_no_yoy_when_prior_months_missing():
     c.execute("CREATE TABLE vw_lc_daily (ym VARCHAR, amount DOUBLE, cnt INT, emd VARCHAR, d DATE)")
     c.executemany("INSERT INTO vw_lc_daily VALUES (?, ?, ?, '노형동', strptime(?, '%Y%m')::DATE)",
                   [r + (r[0],) for r in rows])
-    val, sub = _money(c, reports.ALL, "202401", "202403")
+    val, sub, _ = _money(c, reports.ALL, "202401", "202403")
     assert "작년 같은 기간 대비" not in sub and "계산하지 않음" in sub
 
 
@@ -404,7 +404,7 @@ def test_one_small_market_does_not_blank_other_areas():
 def test_card_total_skips_small_months():
     from ui.briefing import _money
     c = _mk_lc([("202401", "z동", None, 5), ("202402", "z동", None, 900)])
-    val, sub = _money(c, "z동", "202401", "202402")
+    val, sub, _ = _money(c, "z동", "202401", "202402")
     assert val == "90만 원" and "10 미만인 달 1개" in sub
 
 

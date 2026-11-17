@@ -1,6 +1,8 @@
 """② 확인 필요 구역: 후보 카드(근거 칩 + 일별 그래프). 센터 안 화면 전용."""
 from __future__ import annotations
 
+import html
+
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -64,9 +66,11 @@ def _daily_chart(c, i):
     ds["구간"] = ds["in_period"].map({True: "해당 기간", False: "평소"})
     unit("일 결제액 (만 원)")
     fig = px.bar(ds, x="d", y="만원", color="구간", color_discrete_map={"해당 기간": RED, "평소": GREY})
-    fig.update_layout(height=170, margin=dict(l=0, r=0, t=4, b=0), bargap=0.1, plot_bgcolor="white",
-                      legend=dict(orientation="h", y=1.15, x=1, xanchor="right", title_text=""))
-    fig.update_yaxes(gridcolor="#EEF1F4", title_text="")
+    fig.update_layout(height=200, margin=dict(l=0, r=0, t=4, b=0), bargap=0.1, plot_bgcolor="white",
+                      legend=dict(orientation="h", y=1.15, x=1, xanchor="right", title_text="", font_size=14),
+                      hoverlabel=dict(font_size=14))
+    fig.update_xaxes(tickfont_size=14)
+    fig.update_yaxes(gridcolor="#EEF1F4", title_text="", tickfont_size=14)
     st.plotly_chart(date_axis(fig, 5), use_container_width=True, key=f"daily_{i}", config=PLOT_CFG)
 
 
@@ -75,7 +79,7 @@ def section(res, shown: pd.DataFrame, region: str) -> None:
         st.warning("판단 불가: " + msg)
     total = len(res.candidates)
     if len(shown):
-        st.caption("빨간 칩이 고른 이유, 빨간 막대가 해당 기간입니다."
+        st.caption("문장이 고른 이유, 칩은 그 근거 숫자, 빨간 막대가 해당 기간입니다."
                    + (f" (제주 전체 {total}곳 중 이 조건 {len(shown)}곳)" if len(shown) != total else ""))
     elif not res.skipped:
         st.success(f"이 조건({region})에서는 확인이 필요한 구역이 없습니다."
@@ -84,8 +88,9 @@ def section(res, shown: pd.DataFrame, region: str) -> None:
     for i, c in enumerate(shown.itertuples(), 1):
         with cols[(i - 1) % 2].container(border=True):
             st.markdown(f"**{i}. {c.읍면동} · {c.업종}**  \n"
-                        f"<span style='color:#6B7280;font-size:0.85rem'>{c.기간} · {c.구분}</span>",
+                        f"<span style='color:#6B7280;font-size:0.95rem'>{c.기간} · {c.구분}</span>",
                         unsafe_allow_html=True)
+            st.markdown(f"<div class='tw-why'>{html.escape(c.요약)}</div>", unsafe_allow_html=True)
             st.markdown(chips(c.근거), unsafe_allow_html=True)
             _daily_chart(c, i)
     with st.expander("어떻게 골랐나요?"):

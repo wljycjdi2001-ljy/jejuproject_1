@@ -217,7 +217,7 @@ def budget_calc(con, budget_eok: float = budget.DEFAULT_BUDGET_EOK, rate_pct: fl
             "작년 대비 결제 증감 배수": round(rb.growth["보통"], 3),
             "실제 소진일(데이터)": rb.actual_date.isoformat() if rb.actual_date else None,
             "기준일 전에 이미 소진된 날": rb.already.isoformat() if rb.already else None,
-            "적립률별 소진 예상일": cmp_df[["적립률", "소진 예상일", "남은 일수"]].to_dict("records")}
+            "적립률별 소진 예상일": cmp_df[["적립률", "소진 예상일", "기준일부터 남은 날"]].to_dict("records")}
     return ToolResult("budget_calc", {"budget_eok": budget_eok, "rate_pct": rate_pct, "as_of": str(a)}, True,
                       f"{a} 기준 소진 예상 {budget.fmt_date(rb.dates.get('보통'))}", view, (rb, cmp_df))
 
