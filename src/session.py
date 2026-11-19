@@ -90,6 +90,14 @@ class Session:
                                 region_xwalk=region_xwalk or mapping_dir / "region_crosswalk.csv",
                                 source="upload")
 
+    def claim(self) -> list[Path]:
+        """이 작업 공간만 남기고 나머지(이전 이용자·다른 창의 작업 공간)를 지운다. 지우지 못한 폴더 목록을 돌려준다.
+
+        센터 PC는 한 번에 한 이용자만 쓴다. 다만 지우는 시점은 '새 작업을 실제로 시작할 때'여야 한다:
+        페이지를 열기만 해도 지우면, 브라우저 탭을 하나 더 열거나 run.bat를 다시 눌렀을 때
+        작업 중이던 데이터가 사라진다(2차 블라인드 테스트에서 발견)."""
+        return _purge(self.dir.parent, keep=self.dir)
+
     def close(self) -> None:
         """작업 공간 전체 삭제. 열려 있는 DB 연결을 먼저 닫아야 한다. 실패하면 CleanupError."""
         _remove(self.dir)
@@ -104,10 +112,11 @@ def _remove(d: Path, retries: int = 3) -> None:
     raise CleanupError(f"작업 폴더를 지우지 못했습니다. 프로그램을 닫은 뒤 직접 지워 주세요: {d}")
 
 
-def new_session(data_dir=None) -> Session:
-    """새 작업 공간. 센터 PC는 한 번에 한 이용자만 쓰므로, 남아 있는 이전 작업 공간은 모두 지운다
-    (브라우저를 새로고침하거나 [작업 종료]를 누르지 않고 떠난 경우)."""
-    failed = purge_all(data_dir)
+def new_session(data_dir=None, *, purge: bool = True) -> Session:
+    """새 작업 공간. purge=True면 남아 있는 이전 작업 공간을 모두 지운다
+    (브라우저를 새로고침하거나 [작업 종료]를 누르지 않고 떠난 경우).
+    화면은 purge=False로 만들고, 새 작업을 시작할 때 Session.claim()으로 지운다."""
+    failed = purge_all(data_dir) if purge else []
     sid = uuid.uuid4().hex[:12]
     d = sessions_root(data_dir) / sid
     d.mkdir(parents=True)
@@ -116,7 +125,10 @@ def new_session(data_dir=None) -> Session:
 
 def purge_all(data_dir=None, keep: Path | None = None) -> list[Path]:
     """keep을 뺀 모든 작업 공간을 지운다. 지우지 못한 폴더 목록을 돌려준다."""
-    root = sessions_root(data_dir)
+    return _purge(sessions_root(data_dir), keep)
+
+
+def _purge(root: Path, keep: Path | None = None) -> list[Path]:
     failed: list[Path] = []
     if not root.exists():
         return failed

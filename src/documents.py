@@ -25,15 +25,16 @@ def _ym(ym: str) -> str:
     return f"{ym[:4]}.{ym[4:]}"
 
 
-def _fmt(v, col: str = "") -> str:
+def _fmt(v, col: str = "", pct: bool = False) -> str:
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return ""
     if isinstance(v, float):
-        return f"{v:,.1f}" if "%" in col else f"{v:,.0f}"
+        return f"{v:,.1f}" if pct or "%" in col else f"{v:,.0f}"
     return str(v)
 
 
-def _table(doc: Document, df: pd.DataFrame, size: float = 9.5) -> None:
+def _table(doc: Document, df: pd.DataFrame, size: float = 9.5, pct: bool = False) -> None:
+    """pct=True: 비중·증감률 표 — 화면·엑셀과 같게 소수점 한 자리로 쓴다."""
     t = doc.add_table(rows=1, cols=len(df.columns))
     t.style = "Light Grid Accent 1"
     for cell, col in zip(t.rows[0].cells, df.columns, strict=True):
@@ -41,7 +42,7 @@ def _table(doc: Document, df: pd.DataFrame, size: float = 9.5) -> None:
     for row in df.itertuples(index=False):
         cells = t.add_row().cells
         for cell, v, col in zip(cells, row, df.columns, strict=True):
-            cell.text = _fmt(v, col)
+            cell.text = _fmt(v, col, pct)
     for r in t.rows:
         for c in r.cells:
             for p in c.paragraphs:
@@ -78,7 +79,7 @@ def _report_body(doc: Document, r: ReportResult, focus: str | None, n: int = 1, 
     months = list(w.columns[3:])
     keep = WORD_MONTHS          # A4 세로에 글씨 9pt로 들어가는 칸 수(순위·이름·기간 전체 + 6개월)
     doc.add_heading(f"{n + 2}. 월별 비중(%)" + (f" — 최근 {keep}개월" if len(months) > keep else ""), level=lv)
-    _table(doc, w[fixed + months[-keep:]], size=9)
+    _table(doc, w[fixed + months[-keep:]], size=9, pct=True)
     doc.add_paragraph("줄 순서는 기간 전체 비중 순위입니다(가린 칸이 있는 줄과 '기타'는 순위 없이 아래). "
                       + ("모든 달의 비중과 " if len(months) > keep else "") + "달마다의 전월 대비는 함께 받는 엑셀에 있습니다.")
     nxt = n + 3
@@ -86,7 +87,7 @@ def _report_body(doc: Document, r: ReportResult, focus: str | None, n: int = 1, 
         yt = yearly_table(r)
         has_yoy = any("대비" in c for c in yt.columns)
         doc.add_heading(f"{nxt}. 연도별 비중(%)" + ("과 작년 대비(%p)" if has_yoy else ""), level=lv)
-        _table(doc, yt, size=9)
+        _table(doc, yt, size=9, pct=True)
         if not has_yoy:
             doc.add_paragraph("두 해에 들어 있는 달이 달라(계절 차이) 작년 대비는 계산하지 않았습니다.")
         nxt += 1

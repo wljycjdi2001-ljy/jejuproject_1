@@ -57,6 +57,18 @@ class BudgetResult:
     def has_range(self) -> bool:
         return "빠름" in self.dates
 
+    @property
+    def caution(self) -> str | None:
+        """데이터가 모자라 소진일을 믿기 어려운 이유. 요약 카드·보고서 첫 줄에 '참고용'으로 붙인다.
+        (아래쪽 안내문에만 적으면, 요약 카드만 보는 사람은 날짜를 그대로 믿는다 — 2차 블라인드 테스트)"""
+        if self.already:
+            return None
+        if any("사용액은 0으로" in n for n in self.notes):
+            return "적립 시작일부터 데이터가 없는 기간의 사용액을 0으로 계산해 실제보다 늦게 나옵니다"
+        if _short(self):
+            return "데이터가 1년이 안 되어 최근 4주 흐름만으로 계산했습니다"
+        return None
+
 
 def daily_totals(con) -> pd.Series:
     df = con.execute("SELECT d, SUM(amount) AS a FROM vw_lc_daily GROUP BY d ORDER BY d").df()
@@ -241,6 +253,12 @@ def compare_rates(con, budget: float, rates: list[float], as_of: date, start: da
     return pd.DataFrame(out)
 
 
+def fmt_eok(won: float) -> str:
+    """원 → 억 원 숫자. 154억은 '154', 0.1억은 '0.1'(정수로 반올림해 '0억'이 되지 않게)."""
+    v = won / 1e8
+    return f"{v:,.0f}" if abs(v - round(v)) < 0.05 else f"{v:,.1f}"
+
+
 def fmt_date(d: date | None) -> str:
     return d.strftime("%Y.%m.%d") if d else "2년 안에 소진되지 않음"
 
@@ -258,8 +276,9 @@ def summary_lines(r: BudgetResult) -> list[str]:
         return [f"{r.as_of:%Y.%m.%d} 기준으로 이미 예산을 다 썼습니다: 총 {r.budget / 1e8:,.1f}억 원을 "
                 f"데이터상 {fmt_date(r.already)}에 넘었습니다(적립률 {r.rate * 100:g}%, 사용 {r.used / 1e8:,.1f}억 원).",
                 "예산이나 적립 시작일이 맞는지 확인해 주세요."]
-    out = [f"{r.as_of:%Y.%m.%d} 기준 남은 예산은 약 {r.remaining / 1e8:,.1f}억 원입니다 "
-           f"(총 {r.budget / 1e8:,.0f}억 원 중 {r.used / 1e8:,.1f}억 원 사용, 적립률 {r.rate * 100:g}%)."]
+    out = [f"⚠️ 참고용: {r.caution}."] if r.caution else []
+    out += [f"{r.as_of:%Y.%m.%d} 기준 남은 예산은 약 {r.remaining / 1e8:,.1f}억 원입니다 "
+           f"(총 {fmt_eok(r.budget)}억 원 중 {r.used / 1e8:,.1f}억 원 사용, 적립률 {r.rate * 100:g}%)."]
     if r.dates.get("보통") is None:
         out.append("이 조건이면 앞으로 2년 안에는 소진되지 않는 것으로 계산됩니다.")
     elif r.has_range and r.dates.get("빠름") != r.dates.get("느림"):

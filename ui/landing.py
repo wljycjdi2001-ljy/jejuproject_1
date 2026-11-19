@@ -19,6 +19,7 @@ FILE_HELP = (
 
 def start_upload(uploaded) -> None:
     sess = state.session()
+    state.claim()
     state.reset_results()
     sess.clear_uploads()          # 화면의 업로드 목록과 폴더 내용을 똑같이 맞춘다(뺀 파일은 남지 않음)
     skipped = 0
@@ -52,6 +53,7 @@ def start_demo() -> None:
         st.error("시험용 데이터가 없습니다. 먼저 `python -m src.seeder`를 실행해 주세요.")
         return
     with st.spinner("시험용 데이터를 불러오는 중입니다 (약 10초)..."):
+        state.claim()
         state.reset_results()
         st.session_state.built = build_from_files([lc], [bc], state.session().db,
                                                   region_xwalk=syn / "region_crosswalk.csv", source="synthetic")
@@ -90,6 +92,7 @@ def render() -> None:
             st.caption("제주데이터허브 「업종별 성별 카드 이용 정보」(제공: 제주빅데이터센터, 2018.01~2025.06)로 "
                        "도민·도외 내국인·외국인·법인 카드 소비 보고서를 만듭니다.")
             if st.button("공개 데이터로 시작", use_container_width=True):
+                state.claim()
                 st.session_state.hub_only = True
                 st.rerun()
         else:

@@ -54,6 +54,16 @@ def md(text: str) -> str:
     return text.replace("~", "\\~")
 
 
+def plain(text: str, limit: int | None = None) -> str:
+    """이용자가 입력한 글을 HTML 글자로 바꾼다. st.markdown(..., unsafe_allow_html=True)의 <div> 안에 넣으면
+    마크다운으로 해석되지 않아 링크·굵게·수식으로 바뀌지 않는다(백슬래시 이스케이프는 주소 자동 링크를 못 막는다).
+    limit: 너무 길면 줄이고 '…'를 붙인다."""
+    text = " ".join(str(text).split())
+    if limit and len(text) > limit:
+        text = text[:limit] + "…"
+    return html.escape(text)
+
+
 def base(fig, height=330, legend=True):
     fig.update_layout(height=height, margin=dict(l=10, r=10, t=44, b=10), legend_title_text="",
                       plot_bgcolor="white", showlegend=legend,

@@ -1,6 +1,8 @@
 """세션 상태: 작업 공간, DB 연결, 화면 이름, 위젯 값 유지."""
 from __future__ import annotations
 
+import threading
+
 import pandas as pd
 import streamlit as st
 
@@ -26,14 +28,19 @@ def persist_widgets() -> None:
 
 
 def session():
+    """이 창의 작업 공간. 페이지를 열 때는 만들기만 하고 다른 작업 공간은 지우지 않는다(claim 참고)."""
     if "sess" not in st.session_state:
-        st.session_state.sess = new_session()
+        st.session_state.sess = new_session(purge=False)
         st.session_state.built = None
-        left = st.session_state.sess.leftover
-        if left:      # 이전 이용자의 폴더를 지우지 못했으면 숨기지 않고 알린다
-            st.session_state.flash = ("error", "이전 작업 폴더를 지우지 못했습니다(다른 창에서 사용 중일 수 있음). "
-                                               "프로그램을 모두 닫은 뒤 직접 지워 주세요: " + ", ".join(str(p) for p in left))
     return st.session_state.sess
+
+
+def claim() -> None:
+    """새 작업을 시작할 때 부른다: 이 창의 작업 공간만 남기고 이전 이용자·다른 창의 작업 공간을 지운다."""
+    left = session().claim()
+    if left:      # 이전 이용자의 폴더를 지우지 못했으면 숨기지 않고 알린다
+        st.session_state.flash = ("error", "이전 작업 폴더를 지우지 못했습니다(다른 창에서 사용 중일 수 있음). "
+                                           "프로그램을 모두 닫은 뒤 직접 지워 주세요: " + ", ".join(str(p) for p in left))
 
 
 def check_workspace() -> None:
@@ -56,7 +63,34 @@ def reset_results() -> None:
         st.session_state.pop(k, None)
 
 
+def _drop_media() -> None:
+    """이 창이 만든 내려받기 파일(Word·엑셀·그림)을 메모리에서 바로 지운다.
+
+    Streamlit은 화면에서 사라진 내려받기 파일을 '한 번 더 실행될 때까지' 남겨 둔다(늦게 누른 내려받기를
+    살리려는 유예). 그래서 [작업 종료] 직후에도 파일 주소를 알면 잠깐 내려받을 수 있었다(2차 블라인드 테스트).
+    이 창의 참조를 끊고, 어느 창에서도 쓰지 않는 파일을 유예 없이 지운다(센터 PC 한 이용자 원칙)."""
+    try:
+        from streamlit.runtime import Runtime
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        ctx = get_script_run_ctx()
+        if ctx is None or not Runtime.exists():
+            return
+        drop_media_files(Runtime.instance().media_file_mgr, ctx.session_id)
+    except Exception:  # noqa: BLE001 — 지우기에 실패해도 다음 실행 때 Streamlit이 지운다
+        pass
+
+
+def drop_media_files(mgr, session_id: str) -> None:
+    """mgr(MediaFileManager)에서 session_id의 참조를 끊고 아무도 쓰지 않는 파일을 바로 지운다.
+    내부 API를 쓰므로 Streamlit을 올리면 tests/test_blind_fixes.py가 먼저 알려 준다."""
+    with mgr._lock:
+        mgr._files_by_session_and_coord.pop(session_id, None)
+        for fid in mgr._get_inactive_file_ids():
+            mgr._delete_file(fid)
+
+
 def end_session() -> None:
+    _drop_media()
     reset_results()
     sess = st.session_state.pop("sess", None)
     st.session_state.built = None
@@ -72,10 +106,23 @@ def end_session() -> None:
         st.session_state.flash = ("error", str(e))
 
 
+_run_local = threading.local()
+
+
 def con():
+    """이번 실행(rerun) 전용 DB 커서.
+
+    Streamlit은 버튼을 빠르게 두 번 누르면 앞 실행이 끝나기 전에 새 실행을 다른 스레드에서 시작한다.
+    DuckDB 연결 하나는 한 번에 한 쿼리만 받으므로(동시에 부르면 ResourceInUseException),
+    세션의 기본 연결은 하나만 열고 실행(스레드)마다 cursor()로 따로 쓴다.
+    커서는 같은 DB를 공유하므로 읽기 전용·외부 접근 차단 설정도 그대로 따른다."""
     if "con" not in st.session_state:
         st.session_state.con = connect_readonly(db_path=session().db)
-    return st.session_state.con
+    base = st.session_state.con
+    if getattr(_run_local, "base", None) is not base:
+        _run_local.base = base
+        _run_local.cur = base.cursor()
+    return _run_local.cur
 
 
 def q(sql: str) -> pd.DataFrame:

@@ -16,3 +16,11 @@ def data_dir(tmp_path_factory):
     shutil.copytree(ROOT / "data" / "mapping", d / "mapping")
     quality = build("synthetic", d)
     return d, quality
+
+
+# 브라우저 시험(tests/e2e)은 Playwright가 있을 때만 모은다(센터 PC에는 설치하지 않음 — requirements-dev.txt)
+try:
+    import playwright  # noqa: F401
+    collect_ignore_glob: list[str] = []
+except ImportError:
+    collect_ignore_glob = ["e2e/*"]

@@ -49,11 +49,15 @@ def compute():
 
 def _inputs() -> None:
     ss = st.session_state
-    label = f"계산 조건 바꾸기 — 예산 {ss.b_total:g}억 원 · 적립률 {ss.b_rate:g}% · 기준일 {ss.b_asof:%Y.%m.%d}"
-    with st.expander(label):
+    # 칸 제목은 고정한다. 제목에 지금 값을 넣으면 값이 바뀔 때마다 Streamlit이 다른 칸으로 보고
+    # 닫힌 채 새로 그려서, 조건을 하나 바꿀 때마다 칸을 다시 열어야 했다(2차 블라인드 테스트).
+    st.caption(f"지금 조건: 예산 {ss.b_total:g}억 원 · 적립률 {ss.b_rate:g}% · 기준일 {ss.b_asof:%Y.%m.%d}")
+    # key를 주면 위쪽 화면이 바뀌어도(예: 오류로 보고서 버튼이 빠짐) 같은 칸으로 알아보고 열린 상태를 지킨다
+    with st.expander("계산 조건 바꾸기", key="b_panel"):
         c1, c2, c3, c4 = st.columns(4)
-        c1.number_input("총 적립 예산 (억 원)", min_value=0.1, step=1.0, key="b_total", help="2024년 보도 기준 연간 154억 원")
-        c2.number_input("적립률 (%)", min_value=0.1, max_value=100.0, step=1.0, key="b_rate")
+        c1.number_input("총 적립 예산 (억 원)", min_value=0.0, step=1.0, key="b_total", help="2024년 보도 기준 연간 154억 원")
+        c2.number_input("적립률 (%)", min_value=0.0, step=1.0, key="b_rate",
+                        help="0%보다 크고 100% 이하. 범위를 벗어나면 아래에 이유를 알려 줍니다")
         days = budget.daily_totals(state.con())
         c3.date_input("기준일", min_value=days.index[0].date(), max_value=days.index[-1].date(), key="b_asof",
                       help="이 날까지의 데이터만 써서 계산합니다")
@@ -112,8 +116,9 @@ def section(rb, cmp_df, err, events) -> None:
     k1, k2, k3 = st.columns(3)
     over = f" (예산보다 {(rb.used - rb.budget) / 1e8:,.1f}억 원 더 씀)" if rb.used > rb.budget else ""
     card(k1, f"{rb.as_of:%Y.%m.%d} 기준 남은 예산", f"{max(rb.remaining, 0) / 1e8:,.1f}억 원",
-         f"총 {rb.budget / 1e8:,.0f}억 원 중 {rb.used / 1e8:,.1f}억 원 사용{over}")
-    card(k2, "이미 소진된 날" if rb.already else "소진 예상일", budget.fmt_date(rb.dates.get("보통")), budget.range_text(rb))
+         f"총 {budget.fmt_eok(rb.budget)}억 원 중 {rb.used / 1e8:,.1f}억 원 사용{over}")
+    card(k2, "이미 소진된 날" if rb.already else "소진 예상일" + (" (참고용)" if rb.caution else ""),
+         budget.fmt_date(rb.dates.get("보통")), budget.range_text(rb))
     if rb.actual_date:
         diff = (rb.dates["보통"] - rb.actual_date).days if rb.dates.get("보통") else None
         tag = "시연 — 시험용 데이터" if st.session_state.get("demo") else "검증"
@@ -121,7 +126,10 @@ def section(rb, cmp_df, err, events) -> None:
              f"예측과 {diff:+d}일 차이 ({tag})" if diff is not None else "")
     else:
         card(k3, "데이터로 본 실제 소진일", "-",
+             "기준일 전에 이미 소진" if rb.already else
              "기준일 뒤 데이터 끝까지 소진되지 않음" if rb.actual_reached_end else "기준일 뒤 데이터 없음")
+    if rb.caution:
+        st.warning(f"⚠️ 참고용: {rb.caution}. 날짜보다 '데이터가 더 필요하다'는 뜻으로 보세요.")
     basis = [ln for ln in budget.summary_lines(rb) if "작년" in ln or "다 썼습니다" in ln or "확인해" in ln]
     for line in basis + rb.notes:
         st.caption("ℹ️ " + md(line))

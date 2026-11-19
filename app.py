@@ -61,8 +61,13 @@ if built or hub_only:
                 landing.start_demo()
     else:
         b1.button("← 처음으로", use_container_width=True, on_click=state.reset_results)
-    b2.button("🧹 작업 종료", on_click=state.end_session, use_container_width=True,
-              help="올린 데이터와 결과를 모두 지웁니다. 센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요.")
+    # 한 번 누르면 되돌릴 수 없으므로 확인을 한 번 더 받는다(2차 블라인드 테스트)
+    with b2.popover("🧹 작업 종료", use_container_width=True,
+                    help="올린 데이터와 결과를 모두 지웁니다. 센터 규칙에 따라 퇴실 전에 꼭 눌러 주세요."):
+        st.markdown("**올린 데이터와 결과를 모두 지울까요?**")
+        st.caption("지운 뒤에는 되돌릴 수 없습니다. 필요한 보고서·그림은 먼저 내려받아 두세요.")
+        st.button("네, 모두 지우고 끝냅니다", type="primary", on_click=state.end_session,
+                  use_container_width=True, key="end_confirm")
 
 if "flash" in st.session_state:
     kind, msg = st.session_state.pop("flash")

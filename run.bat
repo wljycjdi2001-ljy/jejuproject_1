@@ -8,7 +8,9 @@ REM ---- 1. Python 3.12 찾기 (py 런처 우선) ----
 set "PY="
 where py >nul 2>nul && py -3.12 -c "import sys" >nul 2>nul && set "PY=py -3.12"
 if not defined PY (
-  where python >nul 2>nul && python -c "import sys; sys.exit(0 if sys.version_info[:2]>=(3,12) else 1)" >nul 2>nul && set "PY=python"
+  REM pyenv-win의 python은 .bat 파일이라 call 없이 부르면 run.bat로 돌아오지 않는다.
+  REM 그래서 call로 확인한 뒤, 실제 python.exe 경로를 PY에 넣는다.
+  where python >nul 2>nul && call python -c "import sys; sys.exit(0 if sys.version_info[:2]>=(3,12) else 1)" >nul 2>nul && for /f "delims=" %%i in ('python -c "import sys; print(sys.executable)"') do set PY="%%i"
 )
 if not defined PY (
   echo [오류] Python 3.12 이상이 필요합니다. 설치 매뉴얼의 1단계를 확인해 주세요.
