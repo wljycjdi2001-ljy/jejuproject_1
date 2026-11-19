@@ -127,3 +127,22 @@ def test_screen_answer_uses_period_from_question(con):
     text = " ".join(run.answer)
     assert run.screen_period == ("202401", "202412")
     assert "서귀동" not in text and "노형동" in text          # 2023.11 후보는 빠진다
+
+
+# 11) [작업 종료] 직후에도 내려받기 파일(Word·엑셀·그림)이 메모리에 남아 주소로 받을 수 있었다.
+def test_end_session_drops_download_files_at_once(monkeypatch):
+    from streamlit.runtime import media_file_manager as mfm
+    from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
+
+    from ui.state import drop_media_files
+    mgr = mfm.MediaFileManager(MemoryMediaFileStorage("/media"))
+
+    def add(session, data):                 # add()는 지금 실행 중인 창 id를 쓴다
+        monkeypatch.setattr(mfm, "_get_session_id", lambda: session)
+        mgr.add(data, "application/octet-stream", "c1", file_name="a.docx", is_for_static_download=True)
+        return mgr._files_by_session_and_coord[session]["c1"]
+
+    mine, other = add("me", b"my report"), add("other", b"other report")
+    drop_media_files(mgr, "me")
+    assert mine not in mgr._file_metadata          # 내 파일은 유예 없이 바로 사라진다
+    assert other in mgr._file_metadata             # 다른 창이 지금 쓰는 파일은 남는다

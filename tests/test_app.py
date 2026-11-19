@@ -32,7 +32,7 @@ def test_briefing_shows_all_three_and_cleans_up():
     assert rb.dates["보통"] is not None and len(cmp_df) >= 3
     assert any("종합 보고서" in d.label for d in at.get("download_button"))
     sess_dir = at.session_state.sess.dir
-    _btn(at, "작업 종료").click().run()
+    _btn(at, "모두 지우고 끝냅니다").click().run()      # [작업 종료]는 확인 칸을 연다
     assert not sess_dir.exists()
 
 

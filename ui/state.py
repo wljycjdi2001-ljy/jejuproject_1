@@ -63,7 +63,34 @@ def reset_results() -> None:
         st.session_state.pop(k, None)
 
 
+def _drop_media() -> None:
+    """이 창이 만든 내려받기 파일(Word·엑셀·그림)을 메모리에서 바로 지운다.
+
+    Streamlit은 화면에서 사라진 내려받기 파일을 '한 번 더 실행될 때까지' 남겨 둔다(늦게 누른 내려받기를
+    살리려는 유예). 그래서 [작업 종료] 직후에도 파일 주소를 알면 잠깐 내려받을 수 있었다(2차 블라인드 테스트).
+    이 창의 참조를 끊고, 어느 창에서도 쓰지 않는 파일을 유예 없이 지운다(센터 PC 한 이용자 원칙)."""
+    try:
+        from streamlit.runtime import Runtime
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        ctx = get_script_run_ctx()
+        if ctx is None or not Runtime.exists():
+            return
+        drop_media_files(Runtime.instance().media_file_mgr, ctx.session_id)
+    except Exception:  # noqa: BLE001 — 지우기에 실패해도 다음 실행 때 Streamlit이 지운다
+        pass
+
+
+def drop_media_files(mgr, session_id: str) -> None:
+    """mgr(MediaFileManager)에서 session_id의 참조를 끊고 아무도 쓰지 않는 파일을 바로 지운다.
+    내부 API를 쓰므로 Streamlit을 올리면 tests/test_blind_fixes.py가 먼저 알려 준다."""
+    with mgr._lock:
+        mgr._files_by_session_and_coord.pop(session_id, None)
+        for fid in mgr._get_inactive_file_ids():
+            mgr._delete_file(fid)
+
+
 def end_session() -> None:
+    _drop_media()
     reset_results()
     sess = st.session_state.pop("sess", None)
     st.session_state.built = None
