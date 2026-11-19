@@ -1,0 +1,15 @@
+# 필수 (센터 PC에 설치할 패키지 — 기획서에 미리 명시)
+duckdb==2.0.0
+pandas==3.1.1
+numpy==2.5.4
+streamlit==1.67.0
+plotly==7.1.0
+pyyaml==6.0.3
+openpyxl==3.1.5
+python-docx==1.2.0
+matplotlib==3.11.2      # 보고서·PNG용 그래프 그림
+
+# 개발·검증
+pytest==9.2.0
+
+google-genai==3.0.0     # AI 모드(Gemini). 키가 없거나 연결이 막히면 기본 모드로 자동 전환

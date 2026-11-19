@@ -1,0 +1,16 @@
+# TamnaWatch 화면 설정
+[client]
+toolbarMode = "minimal"        # 개발용 메뉴(Deploy 등) 숨김
+
+[server]
+maxUploadSize = 2048           # MB. 여러 달 CSV를 한꺼번에 올릴 수 있게
+showEmailPrompt = false        # 처음 실행할 때 검은 창에서 이메일을 묻고 멈추지 않게
+
+[browser]
+gatherUsageStats = false       # 외부로 사용 통계를 보내지 않음
+
+[theme]
+base = "light"
+baseFontSize = 17              # 기본 글씨 16→17px (센터 PC 1920×1080에서 한 단계 크게)
+primaryColor = "#1F6F8B"
+textColor = "#1F2933"

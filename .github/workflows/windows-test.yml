@@ -1,0 +1,86 @@
+# 센터 PC(Windows 11)와 같은 조건에서 자동 검사: 설치 → 시험용 데이터 → 테스트 → 한글 글꼴 그래프
+name: Windows 검사
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read          # 코드 내려받기만 (쓰기 권한 없음)
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      TAMNA_AI: "off"          # 외부 AI는 부르지 않는다 (API 키도 쓰지 않음)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 패키지 설치 (run.bat과 같은 requirements.txt)
+        run: python -m pip install -r requirements.txt
+
+      - name: 시험용 데이터 만들기 (run.bat 3단계)
+        run: python -m src.seeder
+
+      - name: 자동 테스트
+        run: python -m pytest -q
+
+      - name: 한글 글꼴 그래프 확인 (글자가 깨지면 실패)
+        shell: python
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          import warnings
+          from pathlib import Path
+          warnings.simplefilter("error")           # 'Glyph missing' 경고를 오류로
+          import duckdb
+          import matplotlib.pyplot as plt
+          from src import charts, reports
+          from src.config import get_paths
+          from src.data_pipeline import build
+          build("synthetic")
+          print("글꼴:", plt.rcParams["font.family"])
+          assert plt.rcParams["font.family"][0] != "DejaVu Sans", "한글 글꼴을 찾지 못함"
+          con = duckdb.connect(str(get_paths().db), read_only=True)
+          r = reports.build_report(con, "area", "202401", "202412")
+          f = charts.focus_of(r)
+          Path("check_monthly.png").write_bytes(charts.monthly_png(r, f))
+          Path("check_share.png").write_bytes(charts.share_png(r, f))
+          print("그래프 2장 저장")
+
+      - name: run.bat 실행 → 화면이 열리는지 (센터에서 더블클릭하는 것과 같은 파일)
+        shell: pwsh
+        run: |
+          $p = Start-Process cmd.exe -ArgumentList '/c', 'run.bat' -PassThru -NoNewWindow `
+               -RedirectStandardOutput runbat.log -RedirectStandardError runbat.err
+          $ok = $false
+          foreach ($i in 1..72) {               # 최대 6분 (처음 설치 포함)
+            Start-Sleep -Seconds 5
+            try {
+              $r = Invoke-WebRequest http://localhost:8501/_stcore/health -UseBasicParsing -TimeoutSec 5
+              if ($r.StatusCode -eq 200) { $ok = $true; break }
+            } catch {}
+            if ($p.HasExited) { break }
+          }
+          Get-Content runbat.log, runbat.err -ErrorAction SilentlyContinue
+          taskkill /PID $p.Id /T /F | Out-Null
+          if (-not $ok) { Write-Error "run.bat으로 화면이 열리지 않았습니다"; exit 1 }
+          if (Select-String -Path runbat.log -Pattern 'Email' -Quiet) { Write-Error "이메일 입력 안내가 나옴"; exit 1 }
+          Write-Host "run.bat 실행 → 화면 응답 확인"
+
+      - name: 확인용 그래프 올리기 (Actions 화면에서 내려받아 눈으로 확인)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-charts
+          path: check_*.png
+          if-no-files-found: ignore

@@ -1,0 +1,15 @@
+# 점검 후보 선별 기준값 (운영 시 비공개 관리)
+compare_with_card:
+  baseline_months: 6
+  robust_z_threshold: 3.0
+  min_lc_ratio: 1.5            # 탐나는전 자체가 평소의 이 배수 이상 늘어난 구역만
+  tourism_explain_ratio: 0.5   # 관광객 이용액 증가율 >= 탐나는전 증가율 x 이 값이면 "관광 수요로 설명 가능"
+check_daily:
+  baseline_days: 28
+  unit_price_ratio: 2.5        # 건당 단가 ÷ 직전 28일 단가
+  channel_shift_pp: 30
+  spike_ratio: 5.0
+  min_daily_amount: 300000
+checker:
+  max_candidates: 10
+  overflow_threshold: 30
