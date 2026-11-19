@@ -146,7 +146,7 @@ def ratio_table(r, key: str) -> None:
                             "기간이 한 해 안이라 작년 대비가 없습니다(기간을 두 해로 넓히면 비교)"
                             if len(shade_cols) < 2 else
                             "두 해에 든 달이 달라(계절 차이) 작년 대비는 계산하지 않았습니다")}[view]
-    st.caption(f"줄 순서 = 기간 전체 비중 순위(가린 {reports.NOUN.get(r.kind, '구분')}과 '기타'는 순위 없이 아래) · {tip}"
+    st.caption(f"줄 순서 = 기간 전체 비중 순위(가린 {(n := reports.NOUN.get(r.kind, '구분'))}{reports.josa(n, '과', '와')} '기타'는 순위 없이 아래) · {tip}"
                " · '비공개'는 가린 칸, '-'는 값 없음")
 
 
@@ -161,15 +161,15 @@ def _downloads(r, focus):
                                            else "모두 반출 신청 가능한 형태입니다"))
         d1, d2, d3, d4 = st.columns(4)
         d1.download_button("📄 보고서 초안 (Word)", files["docx"], type="primary",
-                           file_name=f"현황보고서_{r.kind}_{p0}_{p1}.docx", use_container_width=True)
+                           file_name=f"현황보고서_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.docx", use_container_width=True)
         if files["monthly"]:
-            d2.download_button("🖼️ 월별 그래프 (PNG)", files["monthly"], file_name=f"월별결제액_{r.kind}_{p0}_{p1}.png",
+            d2.download_button("🖼️ 월별 그래프 (PNG)", files["monthly"], file_name=f"월별결제액_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.png",
                                mime="image/png", use_container_width=True)
         if files["share"]:
-            d3.download_button("🖼️ 비중 그래프 (PNG)", files["share"], file_name=f"구분별비중_{r.kind}_{p0}_{p1}.png",
+            d3.download_button("🖼️ 비중 그래프 (PNG)", files["share"], file_name=f"구분별비중_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.png",
                                mime="image/png", use_container_width=True)
         d4.download_button("📊 비중·증감률 표 (엑셀)", files["xlsx"],
-                           file_name=f"비중증감률_{r.kind}_{p0}_{p1}.xlsx", use_container_width=True)
+                           file_name=f"비중증감률_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.xlsx", use_container_width=True)
 
 
 def render(hub_only: bool = True) -> None:

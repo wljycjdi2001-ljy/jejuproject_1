@@ -22,6 +22,7 @@ import yaml
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "detector.yaml"
 
 
+ALL_REGION = "제주 전체"   # reports.ALL과 같은 값(순환 import를 피해 따로 둔다)
 MIN_DAYS = 3    # 일별 이상: 평소와 다른 날이 이만큼 있어야 후보
 
 
@@ -229,3 +230,24 @@ def run(con, cfg: dict | None = None) -> ScreeningResult:
         "이유": [f"탐나는전 {a:.1f}배, 관광객 소비 {t:.1f}배 — 관광 수요로 설명 가능"
                for a, t in zip(explained["lc_x"], explained["tour_x"], strict=True)]})
     return ScreeningResult(cand.reset_index(drop=True), exp.reset_index(drop=True), steps, skipped)
+
+
+def pick(df: pd.DataFrame, region: str, start: str, end: str) -> pd.DataFrame:
+    """지역(읍면동)과 기간(YYYYMM~YYYYMM)에 걸치는 후보만.
+
+    일별 이상은 '첫날~마지막날' 사이가 아니라 실제 이상일을 기간 안에서 다시 세어, 기준 일수 이상일 때만 남긴다.
+    """
+    if df.empty:
+        return df
+    lo = pd.Timestamp(f"{start[:4]}-{start[4:]}-01")
+    hi = pd.Timestamp(f"{end[:4]}-{end[4:]}-01") + pd.offsets.MonthEnd(0)
+
+    def inside(r):
+        days = r["q_days"]
+        if isinstance(days, list):
+            return sum(lo <= pd.Timestamp(d) <= hi for d in days) >= MIN_DAYS
+        return pd.Timestamp(r["q_start"]) <= hi and pd.Timestamp(r["q_end"]) >= lo
+    ok = df.apply(inside, axis=1)
+    if region and region != ALL_REGION:
+        ok &= df.apply(lambda r: r["읍면동"] == region or region in (r["q_emds"] or []), axis=1)
+    return df[ok]

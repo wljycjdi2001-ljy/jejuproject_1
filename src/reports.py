@@ -74,6 +74,14 @@ LC_KINDS = ["area", "market", "urban_rural", "delivery"]
 NOUN = {"area": "업종", "market": "시장", "urban_rural": "지역", "delivery": "결제 수단",
         "hub_users": "이용자", "hub_biz": "업종"}     # 문장·표에서 '구분' 대신 쓰는 말
 VIEW_LABEL = {"area": "업종", "market": "전통시장", "urban_rural": "동·읍·면", "delivery": "배달앱"}
+FILE_LABEL = {**VIEW_LABEL, "urban_rural": "동읍면", "hub_users": "이용자구성", "hub_biz": "업종별소비"}  # 파일 이름용
+
+
+def josa(word: str, with_batchim: str, without: str) -> str:
+    """받침에 맞는 조사: josa('이용자', '과', '와') → '와'."""
+    ch = word[-1] if word else ""
+    has = "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 != 0
+    return with_batchim if has else without
 
 
 def _long_hub(kind: str, start: str, end: str, target: str | None) -> pd.DataFrame:
@@ -155,7 +163,8 @@ def _applied(df: pd.DataFrame, masked: pd.Series, start: str, end: str) -> pd.Da
         p = prev_amt.at[ym, cat]
         growth.append((a / p - 1) * 100 if pd.notna(p) and p > 0 else None)
         prev_hidden.append(bool(prev_msk.at[ym, cat]))
-    rank = df["결제액"].where(~masked).groupby(df["ym"]).rank(ascending=False, method="min")
+    # 가린 칸과 '기타'류는 순위를 매기지 않는다(가로 표·Word 표와 같은 규칙)
+    rank = df["결제액"].where(~masked & ~df["구분"].isin(RESIDUAL)).groupby(df["ym"]).rank(ascending=False, method="min")
 
     def r1(v):
         return round(float(v), 1) if v is not None and pd.notna(v) and np.isfinite(float(v)) else None

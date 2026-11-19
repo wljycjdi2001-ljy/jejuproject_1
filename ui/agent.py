@@ -9,7 +9,7 @@ from src import reports
 from src.agent import llm, planner, tools as agent_tools
 
 from . import state
-from .common import md
+from .common import md, plain
 
 
 def _apply(run) -> None:
@@ -32,6 +32,13 @@ def _apply(run) -> None:
             st.session_state.period_value = (a["start"], a["end"])
         elif name in ("compare_with_card", "check_daily"):
             st.session_state.screen = res.local
+            # 아래 ② 화면을 답변과 같은 범위로 맞춘다: 동네가 없으면 제주 전체, 기간이 없으면 데이터 전체 기간
+            # (답변은 전체 기간인데 화면은 고른 기간만 보여 주면 개수가 서로 달랐다 — 2차 블라인드 테스트)
+            st.session_state.f_region = run.screen_area or reports.ALL
+            ms = reports.months(state.con())
+            s, e = run.screen_period or (ms[0], ms[-1])
+            s, e = max(s, ms[0]), min(e, ms[-1])          # 데이터 밖 기간은 데이터 안으로 맞춘다
+            st.session_state.period_value = (s, e) if s <= e else (ms[0], ms[-1])
         elif name == "budget_calc":
             st.session_state.b_total = float(a["budget_eok"])
             st.session_state.b_rate = float(a["rate_pct"])
@@ -76,7 +83,9 @@ def panel() -> None:
         return
     with st.container(border=True):
         h1, h2 = st.columns([5, 1.4])
-        h1.markdown(md(f"**🤖 에이전트 답변** — “{run.question}”"))
+        # 질문은 이용자가 쓴 글 그대로(마크다운으로 해석하지 않고, 너무 길면 줄여서) 보여 준다
+        h1.markdown(f"<div><b>🤖 에이전트 답변</b> — “{plain(run.question, limit=150)}”</div>",
+                    unsafe_allow_html=True)
         h2.caption(f"{run.mode}" + (f" · AI 호출 {run.ai_calls}회" if run.ai_calls else ""))
         if run.note:
             st.caption("ℹ️ " + run.note)

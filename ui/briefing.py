@@ -160,12 +160,12 @@ def _report_section(r, focus, opts):
     st.caption("그림·표만 따로 받기 (반출 신청 가능한 형태)")
     d1, d2, d3, _ = st.columns([1, 1, 1, 1])
     if files["monthly"]:
-        d1.download_button("🖼️ 월별 그래프 (PNG)", files["monthly"], file_name=f"월별결제액_{r.kind}_{p0}_{p1}.png",
+        d1.download_button("🖼️ 월별 그래프 (PNG)", files["monthly"], file_name=f"월별결제액_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.png",
                            mime="image/png", use_container_width=True)
     if files["share"]:
-        d2.download_button("🖼️ 비중 그래프 (PNG)", files["share"], file_name=f"구분별비중_{r.kind}_{p0}_{p1}.png",
+        d2.download_button("🖼️ 비중 그래프 (PNG)", files["share"], file_name=f"구분별비중_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.png",
                            mime="image/png", use_container_width=True)
-    d3.download_button("📊 비중·증감률 표 (엑셀)", files["xlsx"], file_name=f"비중증감률_{r.kind}_{p0}_{p1}.xlsx",
+    d3.download_button("📊 비중·증감률 표 (엑셀)", files["xlsx"], file_name=f"비중증감률_{reports.FILE_LABEL.get(r.kind, r.kind)}_{p0}_{p1}.xlsx",
                        use_container_width=True)
     with st.expander(f"비중·증감률 표 보기 ({reports.NOUN.get(r.kind, '구분')} × 달)", expanded=False):
         report.ratio_table(r, "brief")
@@ -208,14 +208,16 @@ def render(dq: dict, bc_months: int) -> None:
     else:
         _answer(a3, f"③ 예산 소진 예상일 · {rb.as_of:%Y.%m.%d} 기준",
                 ("이미 소진" if rb.already else B.fmt_date(rb.dates.get("보통"))),
-                f"남은 예산 {max(rb.remaining, 0) / 1e8:,.1f}억 원 · 적립률 {rb.rate * 100:g}% · 제주 전체", "budget")
+                (f"⚠️ 참고용 — {rb.caution}" if rb.caution else
+                 f"남은 예산 {max(rb.remaining, 0) / 1e8:,.1f}억 원 · 적립률 {rb.rate * 100:g}% · 제주 전체"), "budget")
     if not berr:
         delta_txt = f" (작년 같은 기간 대비 {delta:+.1f}%)" if delta is not None else (f" ({sub})" if sub else "")
         headline = [f"① 결제액 ({region}, {mlabel(start)}~{mlabel(end)}): {val}{delta_txt}",
                     "② 확인 필요 구역: " + ("판단 불가(비교할 데이터 부족)" if sc["n"] is None else
                                        f"{sc['n']}곳 — 구역 이름은 센터 안 화면에서만 확인"),
                     f"③ 예산 소진 예상일 ({rb.as_of:%Y.%m.%d} 기준, 적립률 {rb.rate * 100:g}%): "
-                    + ("이미 소진" if rb.already else B.fmt_date(rb.dates.get("보통")))]
+                    + ("이미 소진" if rb.already else B.fmt_date(rb.dates.get("보통")))
+                    + (f" — ⚠️ 참고용({rb.caution})" if rb.caution else "")]
         doc = state.cached("briefing", (r.kind, r.title, r.period, focus, tuple(sc["lines"]), rb.as_of, rb.start,
                                         rb.budget, rb.rate, rb.remaining, tuple(headline)),
                            lambda: documents.briefing_docx(r, focus, sc, rb, cmp_df, events, headline))

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import budget, public_data, reports
+from .. import screening
 from ..screening import load_config
 from . import llm, tools, verifier
 
@@ -36,6 +37,8 @@ class AgentRun:
     page: str = "home"                          # 결과를 보여 줄 화면: home|report|screen|budget
     note: str = ""                              # 모드 전환 이유 등
     ai_calls: int = 0
+    screen_area: str | None = None              # 확인 필요 구역 질문에 나온 동네(답변·화면을 이 동네로 좁힘)
+    screen_period: tuple[str, str] | None = None  # 확인 필요 구역 질문에 나온 기간(YYYYMM, YYYYMM)
 
 
 PAGE_OF = {"make_report": "report", "compare_with_card": "screen", "check_daily": "screen",
@@ -46,6 +49,11 @@ PAGE_OF = {"make_report": "report", "compare_with_card": "screen", "check_daily"
 # 결과 점검 (두 모드 공통)
 def _execute(con, run: AgentRun, name: str, args: dict, thought: str, ctx: dict) -> tools.ToolResult:
     res = tools.run_tool(con, name, args, **ctx)
+    if name in ("compare_with_card", "check_daily"):
+        # 도구는 제주 전체·전체 기간을 계산하고, 질문 속 동네·기간은 답할 때 고른다(화면과 같은 pick 기준)
+        run.screen_area = args.get("area") or run.screen_area
+        if args.get("start"):
+            run.screen_period = (args["start"], args.get("end") or args["start"])
     run.steps.append(Step(thought, name, res.args, res.summary))
     run.results[name] = res
     run.page = PAGE_OF.get(name, run.page)
@@ -134,7 +142,9 @@ AREA_LIKE = re.compile(r"(?<![가-힣])[가-힣]{1,3}(?:동|읍)(?![가-힣])")
 NOT_AREA = {"행정동", "법정동", "읍면동", "동읍면", "동지역"}
 NOT_AREA_END = ("활동", "변동", "이동", "운동", "행동", "자동", "작동", "출동", "공동", "충동", "가동", "파동", "감동")
 BUDGET_WORDS = ("예산", "소진", "적립률", "바닥")
-SCREEN_WORDS = ("급증", "이상", "부정", "확인이 필요", "의심", "튀", "튄", "튈", "급등")
+SCREEN_WORDS = ("급증", "이상", "부정", "확인이 필요", "확인 필요", "확인필요", "확인해야", "의심", "수상",
+                "점검", "튀", "튄", "튈", "급등")
+REPORT_WORDS = ("업종", "현황", "보고서", "결제액", "결제 금액", "매출", "이용액")
 
 
 def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
@@ -153,8 +163,11 @@ def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
             args["as_of"] = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
         return [("budget_calc", args, "질문에 '예산·소진·적립률'이 있어 예산 소진 계산을 실행합니다.")]
     if any(k in q for k in SCREEN_WORDS):
-        return [("compare_with_card", {}, "급증 구역 질문이라 먼저 일반 카드와 비교합니다."),
-                ("check_daily", {}, "일반 카드에 없는 업종은 일별로 따로 확인합니다.")]
+        # 계산은 늘 제주 전체로 한 번 하고(화면과 같은 결과), 질문에 동네가 있으면 답할 때 그 동네만 고른다
+        where = ({"area": area} if area else {}) | period
+        at = f"'{area}'의 " if area else ""
+        return [("compare_with_card", where, f"급증 구역 질문이라 먼저 {at}일반 카드와 비교합니다."),
+                ("check_daily", where, f"일반 카드에 없는 업종은 {at}일별로 따로 확인합니다.")]
     hub_words = ("도민", "외국인", "도외", "법인", "이용자 구성", "공개 데이터", "카드 소비")
     if any(k in q for k in hub_words) and public_data.available():
         return plan_hub(q)
@@ -169,7 +182,7 @@ def plan_basic(con, q: str) -> list[tuple[str, dict, str]]:
         return [("make_report", {"kind": "delivery", **where, **period}, f"배달앱 질문이라 {at}공공배달앱 현황을 만듭니다.")]
     if any(k in q for k in ("동지역", "읍면", "도농", "읍·면")):
         return [("make_report", {"kind": "urban_rural", **period}, "제주 전체 동·읍·면 비교 현황을 만듭니다.")]
-    if area or any(k in q for k in ("업종", "현황", "보고서")):
+    if area or period or any(k in q for k in REPORT_WORDS):
         why = f"'{area}'이(가) 질문에 있어" if area else "동네 이름이 없어 제주 전체로"
         return [("make_report", {"kind": "area", **where, **period}, f"{why} 업종별 현황을 만듭니다.")]
     return [("data_summary", {}, "어떤 기능인지 분명하지 않아 데이터 요약부터 보여 드립니다.")]
@@ -223,6 +236,11 @@ def _screen_lines(run: AgentRun) -> list[str]:
             continue
         sres = res.local
         c = sres.candidates[sres.candidates["구분"] == kind]
+        area, period = run.screen_area, run.screen_period
+        if area or period:
+            s, e = period or ("190001", "299912")
+            c = screening.pick(c, area or screening.ALL_REGION, s, e)
+            label = " · ".join([x for x in (area, period and f"{s}~{e}") if x] + [label])
         if sres.skipped:
             out += [f"{label}: 판단 불가 — {m}" for m in sres.skipped]
         elif c.empty:
