@@ -85,7 +85,7 @@ def share_chart(r, focus):
     ps["비중(%)"] = ps["비중(%)"].astype(float)
     cmap = {c: (MAIN if c == focus else GREY if c in reports.RESIDUAL else OTHER) for c in ps["구분"]}
     fig = px.bar(ps, x="비중(%)", y="구분", orientation="h", text="비중(%)", color="구분",
-                 color_discrete_map=cmap, title="구분별 결제 비중 (기간 전체)")
+                 color_discrete_map=cmap, title=f"{reports.NOUN.get(r.kind, '구분')}별 결제 비중 (기간 전체)")
     fig.update_traces(texttemplate="%{text:.1f}%", textposition="outside", cliponaxis=False)
     fig = base(fig, 360, legend=False)
     fig.update_xaxes(visible=False, range=[0, float(ps["비중(%)"].max()) * 1.25])   # 값 글자가 잘리지 않게 여유
