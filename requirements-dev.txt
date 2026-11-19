@@ -1,0 +1,5 @@
+# 개발용(센터 PC에는 설치하지 않음): 브라우저 자동 시험 tests/e2e
+# 브라우저는 Windows에 있는 Edge를 쓰므로 'playwright install'이 필요 없다.
+-r requirements.txt
+playwright==1.65.2
+pytest-playwright==0.10.0

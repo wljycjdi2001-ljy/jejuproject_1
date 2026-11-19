@@ -77,6 +77,10 @@ git checkout develop     # 작업은 develop, main은 최종 제출본
 
 테스트: `.venv/bin/python -m pytest -q` (Windows: `.venv\Scripts\python -m pytest -q`)
 
+브라우저 시험(개발 PC만): `pip install -r requirements-dev.txt` 후 `python -m pytest tests/e2e -q`.
+블라인드 테스트에서 사람이 찾은 버그(두 번 클릭, 탭 두 개, 예산 칸, 작업 종료 등)를 Edge로 그대로 다시 해 봅니다.
+Playwright가 없으면 이 시험은 자동으로 건너뜁니다(센터 PC에는 설치하지 않음).
+
 ---
 
 ## 4. 데이터
