@@ -34,7 +34,7 @@
 
 | 구분 | 상태 | 내용 |
 | :--- | :---: | :--- |
-| 기획서 (`docs/MASTER_PLAN.md`) | ✅ v7.2 | 코드와 대조해 고침, 핵심 결과 기입(시험용 데이터). **팀원 이름 기입·PDF 변환 남음** |
+| 기획서 (`docs/MASTER_PLAN.md`) | ✅ | 코드와 대조해 고침, 팀·역할 기입, 핵심 결과 기입(시험용 데이터) |
 | 데이터 올리기·정리·삭제 | ✅ | CSV 자동 판별, 중복 제거, 작업 종료 시 데이터 삭제 |
 | 현황 보고서 6종 | ✅ | 탐나는전 4종 + **제주데이터허브 공개 실데이터 2종** |
 | 급증 구역 확인 | ✅ | 시험용 데이터 정답 4곳 모두 찾음, 관광 성수기 2곳은 거름 |
@@ -42,10 +42,10 @@
 | AI 에이전트 | ✅ | Gemini 3.8 Flash, 대표 질문 8개 도구 선택 **8/8**, 숫자·부호·단위 대조 통과 8/8, 평균 5.9초 (11/16, 시험용 데이터) |
 | 외부 검토·반복 점검 | ✅ | 11/10 실무 검토 10건 + 반복 점검 5회(반출 역산·AI 전송·적재 등) 수정, 재현 사례를 자동 테스트로 추가 (`tests/test_review_cases.py`) |
 | 화면 | ✅ | 한 장 브리핑(답 카드 3개 → ①②③), 종합 보고서(Word) |
-| 자동 테스트 | ✅ | 182개 통과 (`pytest`, 11/19). 블라인드 테스트 1·2차에서 찾은 버그 재발 방지 시험 포함 |
+| 자동 테스트 | ✅ | 187개 통과 (`pytest`, 11/19). 블라인드 테스트 1·2차에서 찾은 버그 재발 방지 시험 포함 |
 | Windows 실행 확인 | 🔶 | GitHub Windows 자동 검사 통과(설치·테스트·한글 그래프). **Windows 11 PC에서 `run.bat` 더블클릭 확인 남음** |
 | 센터 설치·이용 매뉴얼 | ✅ | [`docs/USER_MANUAL.md`](docs/USER_MANUAL.md) — Python 설치부터 작업 종료·문제 해결까지 |
-| 기획서 PDF·시연 영상·제출 | ⏳ | 11/18 PDF, 11/19 제출 |
+| 기획서 PDF | ✅ | [`docs/탐나워치_기획서_캉캉이들.pdf`](docs/탐나워치_기획서_캉캉이들.pdf) (10쪽) |
 
 👉 **팀원은 [`docs/HANDOFF.md`](docs/HANDOFF.md) (30분 가이드)부터 읽어 주세요.**
 👉 **센터 담당자·이용자는 [`docs/USER_MANUAL.md`](docs/USER_MANUAL.md) (설치·이용 매뉴얼)을 보세요.**
@@ -54,7 +54,9 @@
 
 ## 3. 실행해 보기 (5분)
 
-**준비물:** Python 3.12, Git
+**대회 제출 zip으로 받았다면:** 압축을 풀고 아래 표대로 실행만 하면 됩니다(Git 필요 없음). zip에는 평가용 키가 든 `.env`가 들어 있어 AI 모드가 바로 켜집니다.
+
+**GitHub에서 받을 때 준비물:** Python 3.12, Git
 
 ```bash
 git clone https://github.com/wljycjdi2001-ljy/jejuproject_1.git
@@ -78,7 +80,7 @@ git checkout develop     # 작업은 develop, main은 최종 제출본
 
 테스트: `.venv/bin/python -m pytest -q` (Windows: `.venv\Scripts\python -m pytest -q`)
 
-브라우저 시험(개발 PC만): `pip install -r requirements-dev.txt` 후 `python -m pytest tests/e2e -q`.
+브라우저 시험(개발 PC만, GitHub 저장소에만 있고 제출 zip에는 없음): `pip install -r requirements-dev.txt` 후 `python -m pytest tests/e2e -q`.
 블라인드 테스트에서 사람이 찾은 버그(두 번 클릭, 탭 두 개, 예산 칸, 작업 종료 등)를 Edge로 그대로 다시 해 봅니다.
 Playwright가 없으면 이 시험은 자동으로 건너뜁니다(센터 PC에는 설치하지 않음).
 
@@ -131,7 +133,7 @@ config/                 급증 구역 기준값, 보도로 확인된 적립 중�
 data/public/            허브 공개 실데이터 (+ 출처 README)
 data/mapping/           업종 연결표
 eval/eval_agent.py      AI 에이전트 도구 선택 정확도 측정
-tests/                  자동 테스트 182개 (+ 개발 PC용 브라우저 시험 tests/e2e)
+tests/                  자동 테스트 187개 (+ 개발 PC용 브라우저 시험 tests/e2e — GitHub 저장소에만)
 docs/                   기획서, 구축방안, 설치·이용 매뉴얼, 대회 공식 답변 정리, 확인 목록, 인수인계
 scripts/make_submission.py  제출용 zip 만들기 (키·내부 문서·금지 파일 자동 제외)
 ```

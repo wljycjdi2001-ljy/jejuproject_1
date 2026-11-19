@@ -52,7 +52,7 @@ git checkout develop && ./run.sh
 6. **[🧹 작업 종료]** → 처음 화면의 **[공개 데이터로 시작]** → 실제 제주 카드 데이터 보고서
 7. (AI 모드) `.env`에 Gemini 키를 넣으면 질문창 이름 옆이 🟢 AI 모드로 바뀝니다. 키는 팀장에게 따로 받으세요(채팅·GitHub 금지).
 
-정상이면 `pytest` 182개가 모두 통과합니다: `.venv\Scripts\python -m pytest -q`
+정상이면 `pytest` 187개가 모두 통과합니다: `.venv\Scripts\python -m pytest -q`
 
 ## 3. 화면 흐름과 코드 지도
 
