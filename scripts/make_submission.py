@@ -33,6 +33,7 @@ INTERNAL = (
     "requirements-dev.txt",         # 개발 PC 전용 브라우저 시험
     "tests/e2e/",
     "scripts/make_submission.py",
+    "scripts/build_plan_pdf.py",    # 기획서 PDF 만드는 개발 도구(PDF 자체는 docs/에 들어감)
 )
 # 어떤 경우에도 들어가면 안 되는 것
 FORBIDDEN = re.compile(r"(데이터\s*목록|데이터목록|예시데이터|데이터명세서|(^|/)\.env$|\.xlsx$|\.duckdb$|data/sessions/|data/raw/)")
