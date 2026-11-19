@@ -153,3 +153,78 @@ def test_screening_runs_once_per_question(con, monkeypatch):
 def test_report_tool_orders_reversed_period(con):
     r = tools.run_tool(con, "make_report", {"kind": "market", "start": "202412", "end": "202401"})
     assert r.args["start"] == "202401" and r.args["end"] == "202412"
+
+
+# ---------------------------------------------------------------------------
+# 서버 붐빔(503): 같은 모델로 한 번 더 → 다음 모델로. 키가 틀린 오류(403)는 다시 시도하지 않는다.
+class _Busy(Exception):
+    def __init__(self, code):
+        super().__init__(f"{code} UNAVAILABLE. This model is currently experiencing high demand." if code == 503
+                         else f"{code} DEADLINE_EXCEEDED" if code >= 500 else f"{code} PERMISSION_DENIED")
+        self.code = code
+
+
+def _gemini(script):
+    """script: 모델 이름 → 그 모델이 차례로 낼 결과(예외면 raise)."""
+    from google.genai import types
+    tried = []
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            tried.append(model)
+            r = script[model].pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+    g = object.__new__(llm.Gemini)
+    g.types, g.calls, g.log_path = types, 0, None
+    g.client = type("C", (), {"models": Models()})()
+    g.models = ["m1", "m2", "m3"]
+    g.model = "m1"
+    return g, tried
+
+
+class _Resp:
+    text, function_calls = "ok", None
+
+
+def test_busy_server_retries_then_switches_model(monkeypatch):
+    monkeypatch.setattr(llm, "BUSY_WAIT_S", 0)
+    g, tried = _gemini({"m1": [_Busy(503), _Busy(503)], "m2": [_Busy(503)], "m3": [_Resp()]})
+    assert g.generate(["q"], system="s").text == "ok"
+    assert tried == ["m1", "m1", "m2", "m3"]
+    assert g.model == "m3" and g.calls == 1          # 실패한 시도는 호출 수에 넣지 않음
+
+
+def test_busy_everywhere_gives_clear_message(monkeypatch):
+    monkeypatch.setattr(llm, "BUSY_WAIT_S", 0)
+    g, tried = _gemini({"m1": [_Busy(503)] * 2, "m2": [_Busy(503)], "m3": [_Busy(503)]})
+    with pytest.raises(llm.LLMUnavailable, match="붐빕니다"):
+        g.generate(["q"], system="s")
+    assert len(tried) == 4                            # 끝없이 다시 하지 않음
+
+
+def test_bad_key_is_not_retried(monkeypatch):
+    monkeypatch.setattr(llm, "BUSY_WAIT_S", 0)
+    g, tried = _gemini({"m1": [_Busy(403)]})
+    with pytest.raises(llm.LLMUnavailable, match="키"):
+        g.generate(["q"], system="s")
+    assert tried == ["m1"]
+
+
+def test_later_call_on_last_model_can_go_back_to_first(monkeypatch):
+    monkeypatch.setattr(llm, "BUSY_WAIT_S", 0)
+    g, tried = _gemini({"m3": [_Busy(504), _Busy(503)], "m1": [_Resp()]})
+    g.model = "m3"                                    # 앞 호출에서 m3로 넘어온 상태
+    assert g.generate(["q"], system="s").text == "ok"
+    assert tried == ["m3", "m3", "m1"]
+
+
+def test_busy_retries_stop_after_time_budget(monkeypatch):
+    monkeypatch.setattr(llm, "BUSY_WAIT_S", 0)
+    monkeypatch.setattr(llm, "BUSY_BUDGET_S", 0)      # 시간을 다 썼으면 더 기다리지 않고 기본 모드로
+    g, tried = _gemini({"m1": [_Busy(504)]})
+    with pytest.raises(llm.LLMUnavailable, match="붐빕니다"):
+        g.generate(["q"], system="s")
+    assert tried == ["m1"]

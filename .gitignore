@@ -20,3 +20,6 @@ data/synthetic/
 data/processed/
 .pytest_cache/
 data/sessions/
+
+# 제출용 zip (scripts/make_submission.py)
+dist/

@@ -13,7 +13,7 @@ if not defined PY (
   where python >nul 2>nul && call python -c "import sys; sys.exit(0 if sys.version_info[:2]>=(3,12) else 1)" >nul 2>nul && for /f "delims=" %%i in ('python -c "import sys; print(sys.executable)"') do set PY="%%i"
 )
 if not defined PY (
-  echo [오류] Python 3.12 이상이 필요합니다. 설치 매뉴얼의 1단계를 확인해 주세요.
+  echo [오류] Python 3.12 이상이 필요합니다. 설치 매뉴얼(docs\USER_MANUAL.md) 1부 1단계를 확인해 주세요.
   pause
   exit /b 1
 )
